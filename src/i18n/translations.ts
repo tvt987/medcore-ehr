@@ -1,0 +1,362 @@
+export type Locale = 'en' | 'vi';
+
+export interface ClinicalCopy {
+  appName: string;
+  appSubtitle: string;
+  syntheticNotice: string;
+  hipaaBadge: string;
+  fhirBadge: string;
+  nightShift: string;
+  dayShift: string;
+  printRx: string;
+  exportCsv: string;
+  // Navigation / Mobile tabs
+  tabWard: string;
+  tabChart: string;
+  tabCpoe: string;
+  // Ward Queue
+  wardQueueTitle: string;
+  searchPatients: string;
+  filterAll: string;
+  filterCritical: string;
+  filterUrgent: string;
+  filterStable: string;
+  sortedByNews2: string;
+  nkda: string;
+  allergiesLabel: string;
+  // Patient Banner
+  mrn: string;
+  dob: string;
+  age: string;
+  weight: string;
+  attending: string;
+  codeStatus: string;
+  renalCrCl: string;
+  serumCr: string;
+  // Monitor
+  monitorTitle: string;
+  leadII: string;
+  spo2Pleth: string;
+  liveStream: string;
+  paused: string;
+  pause: string;
+  resume: string;
+  rhythmPreset: string;
+  rhythmNormalSinus: string;
+  rhythmSinusTach: string;
+  rhythmAfib: string;
+  rhythmStemi: string;
+  simulateVitals: string;
+  hideSimulator: string;
+  resetVitals: string;
+  stemiBanner: string;
+  // NEWS2
+  news2Title: string;
+  news2Protocol: string;
+  monitoringFreq: string;
+  singleRedFlag: string;
+  paramRr: string;
+  paramSpo2: string;
+  paramO2: string;
+  paramSbp: string;
+  paramHr: string;
+  paramAcvpu: string;
+  paramTemp: string;
+  roomAir: string;
+  suppO2: string;
+  scale1: string;
+  scale2Copd: string;
+  // Chart & Labs
+  soapTitle: string;
+  subjective: string;
+  objective: string;
+  assessment: string;
+  plan: string;
+  editSoap: string;
+  saveSoap: string;
+  cancel: string;
+  labTrendsTitle: string;
+  refRange: string;
+  // Right Panel Tabs
+  cpoeTab: string;
+  fhirTab: string;
+  // CPOE
+  activeMedsTitle: string;
+  noActiveMeds: string;
+  discontinue: string;
+  newOrderTitle: string;
+  quickTestTitle: string;
+  selectDrug: string;
+  singleDoseMg: string;
+  dosesPerDay: string;
+  weightCalcTitle: string;
+  dailyTotal: string;
+  signOrder: string;
+  safetyClear: string;
+  safetyBlocking: string;
+  safetyCaution: string;
+  allergyAlertTitle: string;
+  ddiAlertTitle: string;
+  renalAlertTitle: string;
+  mechanism: string;
+  recommendation: string;
+  saferAlternative: string;
+  // Override Modal
+  cdsModalTitle: string;
+  cdsModalSubtitle: string;
+  overrideReasonLabel: string;
+  overridePlaceholder: string;
+  cancelOrderRecommended: string;
+  overrideAndSign: string;
+  orderSignedToast: string;
+  // FHIR Inspector
+  fhirInspectorTitle: string;
+  fhirValidLabel: string;
+  fhirCopy: string;
+  fhirCopied: string;
+  fhirDownload: string;
+  fhirAll: string;
+  // Printable Rx
+  rxPreviewTitle: string;
+  rxPrintNow: string;
+  rxClose: string;
+  rxHeaderOrg: string;
+  rxHeaderDept: string;
+  rxDocumentTitle: string;
+  rxSignatureLabel: string;
+}
+
+export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
+  en: {
+    appName: 'MedCore EHR',
+    appSubtitle: 'Clinical Workstation & Interop Suite',
+    syntheticNotice: 'Synthetic Clinical Cohort — Zero Real PHI',
+    hipaaBadge: 'HIPAA-Class Guard',
+    fhirBadge: 'HL7 FHIR R4',
+    nightShift: 'Night Shift',
+    dayShift: 'Clinical Light',
+    printRx: 'A4 e-Rx',
+    exportCsv: 'CSV Ledger',
+    tabWard: 'Ward Queue',
+    tabChart: 'Monitor & Chart',
+    tabCpoe: 'CPOE & FHIR',
+    wardQueueTitle: 'Inpatient Ward Queue',
+    searchPatients: 'Search patient, MRN, bed...',
+    filterAll: 'All',
+    filterCritical: 'Critical',
+    filterUrgent: 'Urgent',
+    filterStable: 'Stable',
+    sortedByNews2: 'Sorted by RCP NEWS2 Acuity (Critical -> Stable)',
+    nkda: 'NKDA (No Known Drug Allergies)',
+    allergiesLabel: 'Allergies',
+    mrn: 'MRN',
+    dob: 'DOB',
+    age: 'Age',
+    weight: 'Weight',
+    attending: 'Attending',
+    codeStatus: 'Code',
+    renalCrCl: 'Cockcroft-Gault CrCl',
+    serumCr: 'SCr',
+    monitorTitle: 'Biomedical Telemetry Monitor',
+    leadII: 'ECG LEAD-II (25 mm/s)',
+    spo2Pleth: 'SpO2 PLETHYSMOGRAPH',
+    liveStream: 'LIVE TELEMETRY',
+    paused: 'SWEEP PAUSED',
+    pause: 'Pause',
+    resume: 'Resume',
+    rhythmPreset: 'Rhythm Preset',
+    rhythmNormalSinus: 'Normal Sinus',
+    rhythmSinusTach: 'Sinus Tachycardia',
+    rhythmAfib: 'Atrial Fibrillation',
+    rhythmStemi: 'ST-Elevation Alert',
+    simulateVitals: 'Vitals Simulator',
+    hideSimulator: 'Hide Simulator',
+    resetVitals: 'Reset Charted',
+    stemiBanner: 'CRITICAL ECG ALERT: ST-SEGMENT ELEVATION DETECTED — ACTIVATE CATH LAB PROTOCOL',
+    news2Title: 'RCP NEWS2 Early Warning Assessment',
+    news2Protocol: 'Escalation Protocol',
+    monitoringFreq: 'Monitoring Cadence',
+    singleRedFlag: 'Single-Parameter Red Score (3)',
+    paramRr: 'Resp Rate',
+    paramSpo2: 'SpO2',
+    paramO2: 'O2 Therapy',
+    paramSbp: 'Systolic BP',
+    paramHr: 'Pulse',
+    paramAcvpu: 'ACVPU',
+    paramTemp: 'Temp',
+    roomAir: 'Room Air',
+    suppO2: 'Supp. O2',
+    scale1: 'Scale 1',
+    scale2Copd: 'Scale 2 (COPD)',
+    soapTitle: 'Structured SOAP Clinical Note',
+    subjective: 'Subjective (S)',
+    objective: 'Objective (O)',
+    assessment: 'Assessment (A)',
+    plan: 'Plan (P)',
+    editSoap: 'Edit Note',
+    saveSoap: 'Save Note',
+    cancel: 'Cancel',
+    labTrendsTitle: 'Serial Laboratory Trends',
+    refRange: 'Ref',
+    cpoeTab: 'CPOE & Safety Guard',
+    fhirTab: 'HL7 FHIR R4',
+    activeMedsTitle: 'Active Medication Orders',
+    noActiveMeds: 'No active inpatient medications ordered.',
+    discontinue: 'D/C',
+    newOrderTitle: 'New Medication Order (CPOE)',
+    quickTestTitle: 'High-Alert Safety Triggers (1-Click Test)',
+    selectDrug: 'Formulary Medication (RxNorm)',
+    singleDoseMg: 'Single Dose (mg)',
+    dosesPerDay: 'Doses / Day',
+    weightCalcTitle: 'Pharmacokinetic Weight & Renal Check',
+    dailyTotal: 'Daily Total',
+    signOrder: 'Sign & Place Order',
+    safetyClear: 'Safety Guard Clear — No Interactions or Contraindications',
+    safetyBlocking: 'HARD-STOP CLINICAL ALERT — CONTRAINDICATED / MAJOR RISK',
+    safetyCaution: 'Clinical Caution — Review Before Signing',
+    allergyAlertTitle: 'Allergy / Cross-Reactivity Alert',
+    ddiAlertTitle: 'Drug-Drug Interaction Alert',
+    renalAlertTitle: 'Renal Dose Adjustment (Cockcroft-Gault)',
+    mechanism: 'Mechanism',
+    recommendation: 'Clinical Action',
+    saferAlternative: 'Safer Alternative',
+    cdsModalTitle: 'Clinical Decision Support — Hard-Stop Safety Interception',
+    cdsModalSubtitle:
+      'High-severity medication hazard detected for this patient. Review clinical evidence before proceeding.',
+    overrideReasonLabel: 'Mandatory Clinical Override Justification',
+    overridePlaceholder:
+      'Enter specialist rationale (e.g., Cardiology consulted, continuous telemetry & INR monitoring ordered)...',
+    cancelOrderRecommended: 'Cancel Order (Recommended)',
+    overrideAndSign: 'Document Override & Sign',
+    orderSignedToast: 'Medication order signed and transmitted to HL7 FHIR R4 Bundle.',
+    fhirInspectorTitle: 'HL7 FHIR R4 Bundle Inspector',
+    fhirValidLabel: 'R4 Schema Valid',
+    fhirCopy: 'Copy JSON',
+    fhirCopied: 'Copied',
+    fhirDownload: 'Export .fhir.json',
+    fhirAll: 'Full Bundle',
+    rxPreviewTitle: 'Formal A4 Electronic Prescription Preview',
+    rxPrintNow: 'Print / Save A4 PDF',
+    rxClose: 'Close',
+    rxHeaderOrg: 'MEDCORE ENTERPRISE CLINICAL CENTER',
+    rxHeaderDept: 'Department of Acute Care, Cardiology & Clinical Pharmacology',
+    rxDocumentTitle: 'ELECTRONIC MEDICATION PRESCRIPTION & CLINICAL SUMMARY',
+    rxSignatureLabel: 'Electronically Verified & Signed By',
+  },
+  vi: {
+    appName: 'MedCore EHR',
+    appSubtitle: 'Trạm Bệnh Án Điện Tử & Liên Thông FHIR R4',
+    syntheticNotice: 'Dữ Liệu Lâm Sàng Mô Phỏng — Không Chứa PHI Thật',
+    hipaaBadge: 'Chuẩn Bảo Mật HIPAA',
+    fhirBadge: 'HL7 FHIR R4',
+    nightShift: 'Ca Trực Đêm',
+    dayShift: 'Lâm Sàng Sáng',
+    printRx: 'Đơn Thuốc A4',
+    exportCsv: 'Xuất CSV Lab',
+    tabWard: 'Danh Sách Khoa',
+    tabChart: 'Monitor & Bệnh Án',
+    tabCpoe: 'Kê Đơn & FHIR',
+    wardQueueTitle: 'Hàng Đợi Bệnh Nhân Nội Trú',
+    searchPatients: 'Tìm tên, mã hồ sơ, giường...',
+    filterAll: 'Tất Cả',
+    filterCritical: 'Nguy Kịch',
+    filterUrgent: 'Khẩn Cấp',
+    filterStable: 'Ổn Định',
+    sortedByNews2: 'Sắp xếp theo phân tầng NEWS2 (Nguy kịch -> Ổn định)',
+    nkda: 'Chưa ghi nhận dị ứng thuốc (NKDA)',
+    allergiesLabel: 'Dị ứng',
+    mrn: 'Mã BN',
+    dob: 'Ngày sinh',
+    age: 'Tuổi',
+    weight: 'Cân nặng',
+    attending: 'BS Điều trị',
+    codeStatus: 'Cấp cứu',
+    renalCrCl: 'Độ lọc cầu thận CrCl',
+    serumCr: 'Creatinin',
+    monitorTitle: 'Máy Theo Dõi Dấu Hiệu Sinh Tồn Thời Gian Thực',
+    leadII: 'ĐIỆN TÂM ĐỒ CHUYỂN ĐẠO II (25 mm/s)',
+    spo2Pleth: 'SÓNG MẠCH SpO2 (PPG)',
+    liveStream: 'TÍN HIỆU TRỰC TIẾP',
+    paused: 'ĐÃ TẠM DỪNG',
+    pause: 'Tạm dừng',
+    resume: 'Tiếp tục',
+    rhythmPreset: 'Chế Độ Nhịp Tim',
+    rhythmNormalSinus: 'Nhịp Xoang Bình Thường',
+    rhythmSinusTach: 'Nhịp Nhanh Xoang',
+    rhythmAfib: 'Rung Nhĩ (AFib)',
+    rhythmStemi: 'Cảnh Báo ST Chênh Lên',
+    simulateVitals: 'Mô Phỏng Sinh Hiệu',
+    hideSimulator: 'Ẩn Mô Phỏng',
+    resetVitals: 'Khôi Phục Hồ Sơ',
+    stemiBanner: 'CẢNH BÁO ECG KHẨN: PHÁT HIỆN ST CHÊNH LÊN — KÍCH HOẠT QUY TRÌNH CAN THIỆP MẠCH VÀNH',
+    news2Title: 'Đánh Giá Cảnh Báo Sớm RCP NEWS2',
+    news2Protocol: 'Phác Đồ Xử Trí',
+    monitoringFreq: 'Tần Suất Theo Dõi',
+    singleRedFlag: 'Điểm Đỏ Đơn Chỉ Số (3 điểm)',
+    paramRr: 'Nhịp thở',
+    paramSpo2: 'SpO2',
+    paramO2: 'Liệu pháp O2',
+    paramSbp: 'Huyết áp TT',
+    paramHr: 'Mạch',
+    paramAcvpu: 'Tri giác',
+    paramTemp: 'Nhiệt độ',
+    roomAir: 'Khí trời',
+    suppO2: 'Thở Oxy',
+    scale1: 'Thang 1',
+    scale2Copd: 'Thang 2 (COPD)',
+    soapTitle: 'Ghi Chép Diễn Tiến Lâm Sàng SOAP',
+    subjective: 'Cơ năng (S)',
+    objective: 'Thực thể (O)',
+    assessment: 'Chẩn đoán & Đánh giá (A)',
+    plan: 'Kế hoạch điều trị (P)',
+    editSoap: 'Sửa Ghi Chép',
+    saveSoap: 'Lưu Hồ Sơ',
+    cancel: 'Hủy',
+    labTrendsTitle: 'Diễn Tiến Xét Nghiệm Cận Lâm Sàng',
+    refRange: 'Tham chiếu',
+    cpoeTab: 'Kê Đơn & Cảnh Báo',
+    fhirTab: 'HL7 FHIR R4',
+    activeMedsTitle: 'Y Lệnh Thuốc Đang Dùng',
+    noActiveMeds: 'Chưa có y lệnh thuốc nội trú đang hoạt động.',
+    discontinue: 'Ngưng',
+    newOrderTitle: 'Kê Đơn Thuốc Mới (CPOE)',
+    quickTestTitle: 'Kiểm Thử Nhanh Cảnh Báo An Toàn (1-Click)',
+    selectDrug: 'Danh Mục Thuốc Bệnh Viện (RxNorm)',
+    singleDoseMg: 'Liều mỗi lần (mg)',
+    dosesPerDay: 'Số lần / Ngày',
+    weightCalcTitle: 'Dược Động Học Theo Cân Nặng & Chức Năng Thận',
+    dailyTotal: 'Tổng liều/ngày',
+    signOrder: 'Ký & Phát Hành Y Lệnh',
+    safetyClear: 'An Toàn — Không Phát Hiện Tương Tác Hoặc Chống Chỉ Định',
+    safetyBlocking: 'CẢNH BÁO CHẶN KÊ ĐƠN — CHỐNG CHỈ ĐỊNH / NGUY CƠ CAO',
+    safetyCaution: 'Cảnh Báo Thận Trọng — Kiểm Tra Trước Khi Ký',
+    allergyAlertTitle: 'Cảnh Báo Dị Ứng & Phản Ứng Chéo',
+    ddiAlertTitle: 'Cảnh Báo Tương Tác Thuốc - Thuốc',
+    renalAlertTitle: 'Hiệu Chỉnh Liều Suy Thận (Cockcroft-Gault)',
+    mechanism: 'Cơ chế dược lý',
+    recommendation: 'Khuyến nghị lâm sàng',
+    saferAlternative: 'Phương án thay thế an toàn',
+    cdsModalTitle: 'Hệ Thống Hỗ Trợ Quyết Định Lâm Sàng — Cảnh Báo Chặn Kê Đơn',
+    cdsModalSubtitle:
+      'Phát hiện nguy cơ mức độ Nghiêm Trọng / Chống Chỉ Định đối với bệnh nhân này. Vui lòng rà soát bằng chứng lâm sàng.',
+    overrideReasonLabel: 'Lý Do Ngoại Lệ Lâm Sàng (Bắt Buộc)',
+    overridePlaceholder:
+      'Nhập lý do chuyên môn (VD: Đã hội chẩn Tim mạch, theo dõi monitor liên tục & xét nghiệm INR)...',
+    cancelOrderRecommended: 'Hủy Y Lệnh (Khuyến Nghị)',
+    overrideAndSign: 'Ghi Nhận Ngoại Lệ & Ký',
+    orderSignedToast: 'Đã ký y lệnh và cập nhật đồng bộ vào gói HL7 FHIR R4.',
+    fhirInspectorTitle: 'Trình Kiểm Tra Gói Dữ Liệu HL7 FHIR R4',
+    fhirValidLabel: 'Hợp Lệ Chuẩn R4',
+    fhirCopy: 'Sao Chép JSON',
+    fhirCopied: 'Đã Chép',
+    fhirDownload: 'Tải .fhir.json',
+    fhirAll: 'Toàn Bộ Bundle',
+    rxPreviewTitle: 'Xem Trước Đơn Thuốc Điện Tử Chuẩn A4',
+    rxPrintNow: 'In / Lưu PDF A4',
+    rxClose: 'Đóng',
+    rxHeaderOrg: 'TRUNG TÂM Y KHOA DOANH NGHIỆP MEDCORE',
+    rxHeaderDept: 'Khoa Hồi Sức Tích Cực, Tim Mạch & Dược Lâm Sàng',
+    rxDocumentTitle: 'ĐƠN THUỐC ĐIỆN TỬ & TÓM TẮT Y LỆNH LÂM SÀNG',
+    rxSignatureLabel: 'Xác Thực & Ký Số Lâm Sàng Bởi',
+  },
+};

@@ -1,0 +1,385 @@
+import { useMemo, useState } from 'react';
+import { INITIAL_PATIENTS } from './data/patients';
+import type {
+  ActiveMedicationOrder,
+  PatientRecord,
+  RhythmPreset,
+  SoapNote,
+  VitalSigns,
+} from './engines/types';
+import {
+  calculateNews2,
+  sortPatientsByAcuity,
+} from './engines/triageNews2Engine';
+import { calculateCockcroftGaultCrCl } from './engines/drugInteractionEngine';
+import { exportClinicalLedgerCsv } from './engines/fhirExportEngine';
+import { TRANSLATIONS, type Locale } from './i18n/translations';
+import { WardQueueSidebar } from './components/WardQueueSidebar';
+import { BiomedicalMonitor } from './components/BiomedicalMonitor';
+import { ClinicalChartPanel } from './components/ClinicalChartPanel';
+import { CpoeAndFhirPanel } from './components/CpoeAndFhirPanel';
+import { PrintablePrescription } from './components/PrintablePrescription';
+import {
+  GlobeIcon,
+  HeartPulseIcon,
+  LockShieldIcon,
+  MoonIcon,
+  PillIcon,
+  PrinterIcon,
+  SunIcon,
+  UsersWardIcon,
+} from './components/Icons';
+
+type MobilePane = 'ward' | 'chart' | 'cpoe';
+
+export function App() {
+  const [patients, setPatients] = useState<PatientRecord[]>(INITIAL_PATIENTS);
+  const [selectedPatientId, setSelectedPatientId] = useState<string>(
+    INITIAL_PATIENTS[0].id
+  );
+  const [locale, setLocale] = useState<Locale>('en');
+  const [darkMode, setDarkMode] = useState<boolean>(false);
+  const [mobilePane, setMobilePane] = useState<MobilePane>('chart');
+  const [showRxModal, setShowRxModal] = useState<boolean>(false);
+
+  const copy = TRANSLATIONS[locale];
+
+  const rankedPatients = useMemo(
+    () => sortPatientsByAcuity(patients),
+    [patients]
+  );
+
+  const activePatient = useMemo(
+    () =>
+      patients.find((p) => p.id === selectedPatientId) ??
+      rankedPatients[0].patient,
+    [patients, selectedPatientId, rankedPatients]
+  );
+
+  const activeNews2 = useMemo(
+    () => calculateNews2(activePatient.vitals),
+    [activePatient.vitals]
+  );
+
+  const activeRenal = useMemo(
+    () =>
+      calculateCockcroftGaultCrCl(
+        activePatient.ageYears,
+        activePatient.weightKg,
+        activePatient.serumCreatinineMgDl,
+        activePatient.sex
+      ),
+    [
+      activePatient.ageYears,
+      activePatient.weightKg,
+      activePatient.serumCreatinineMgDl,
+      activePatient.sex,
+    ]
+  );
+
+  const updateActivePatient = (
+    updater: (patient: PatientRecord) => PatientRecord
+  ) => {
+    setPatients((prev) =>
+      prev.map((p) => (p.id === activePatient.id ? updater(p) : p))
+    );
+  };
+
+  const handleUpdateVitals = (vitals: VitalSigns) => {
+    updateActivePatient((p) => ({ ...p, vitals }));
+  };
+
+  const handleUpdateRhythm = (rhythmPreset: RhythmPreset) => {
+    updateActivePatient((p) => ({ ...p, rhythmPreset }));
+  };
+
+  const handleResetVitals = () => {
+    const baseline = INITIAL_PATIENTS.find((p) => p.id === activePatient.id);
+    if (!baseline) return;
+    updateActivePatient((p) => ({
+      ...p,
+      vitals: baseline.vitals,
+      rhythmPreset: baseline.rhythmPreset,
+    }));
+  };
+
+  const handleSaveSoapNote = (soapNote: SoapNote) => {
+    updateActivePatient((p) => ({ ...p, soapNote }));
+  };
+
+  const handleAddMedication = (order: ActiveMedicationOrder) => {
+    updateActivePatient((p) => ({
+      ...p,
+      medications: [order, ...p.medications],
+    }));
+  };
+
+  const handleRemoveMedication = (orderId: string) => {
+    updateActivePatient((p) => ({
+      ...p,
+      medications: p.medications.filter((m) => m.orderId !== orderId),
+    }));
+  };
+
+  const handleExportCsv = () => {
+    const csv = exportClinicalLedgerCsv(activePatient);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${activePatient.mrn.toLowerCase()}-clinical-ledger.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSelectPatient = (id: string) => {
+    setSelectedPatientId(id);
+    setMobilePane('chart');
+  };
+
+  return (
+    <div
+      className={`min-h-screen flex flex-col transition-colors ${
+        darkMode
+          ? 'dark bg-[#0B1220] text-slate-100'
+          : 'bg-[#F4F8FB] text-[#0F172A]'
+      }`}
+    >
+      {/* Top Clinical Workstation Navigation Bar */}
+      <header
+        className={`no-print sticky top-0 z-30 border-b backdrop-blur-sm ${
+          darkMode
+            ? 'bg-[#0D1627]/95 border-slate-800'
+            : 'bg-white/95 border-slate-200'
+        }`}
+      >
+        <div className="max-w-[1680px] mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
+          {/* Brand Identity */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#0369A1] flex items-center justify-center shrink-0 shadow-xs">
+              <HeartPulseIcon className="w-5 h-5 text-white" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-sm sm:text-base tracking-tight truncate">
+                  {copy.appName}
+                </span>
+                <span className="hidden md:inline-flex items-center gap-1 font-mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#0369A1]/10 text-[#0369A1] dark:text-sky-300">
+                  {copy.fhirBadge}
+                </span>
+                <span className="hidden lg:inline-flex items-center gap-1 font-mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/10 text-[#059669] dark:text-emerald-300">
+                  <LockShieldIcon className="w-3 h-3" />
+                  {copy.hipaaBadge}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate hidden sm:block">
+                {copy.appSubtitle}
+              </p>
+            </div>
+          </div>
+
+          {/* Right Workstation Controls */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="open-rx-modal-btn"
+              onClick={() => setShowRxModal(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0369A1] text-white text-xs font-semibold hover:bg-[#0284C7] transition-colors cursor-pointer"
+            >
+              <PrinterIcon className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{copy.printRx}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="locale-toggle-btn"
+              onClick={() => setLocale((l) => (l === 'en' ? 'vi' : 'en'))}
+              aria-label="Toggle English / Vietnamese"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-mono font-semibold transition-colors cursor-pointer ${
+                darkMode
+                  ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <GlobeIcon className="w-3.5 h-3.5 text-[#0369A1] dark:text-sky-400" />
+              <span>{locale.toUpperCase()}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="theme-toggle-btn"
+              onClick={() => setDarkMode((d) => !d)}
+              aria-label={darkMode ? copy.dayShift : copy.nightShift}
+              title={darkMode ? copy.dayShift : copy.nightShift}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                darkMode
+                  ? 'border-slate-700 bg-slate-800 text-amber-300 hover:bg-slate-700'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {darkMode ? (
+                <SunIcon className="w-3.5 h-3.5" />
+              ) : (
+                <MoonIcon className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden md:inline">
+                {darkMode ? copy.dayShift : copy.nightShift}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile / Tablet Pane Switcher (< xl) */}
+        <div
+          className={`xl:hidden border-t px-3 py-1.5 grid grid-cols-3 gap-1.5 ${
+            darkMode ? 'border-slate-800 bg-[#0B1220]' : 'border-slate-200 bg-[#F4F8FB]'
+          }`}
+        >
+          <button
+            type="button"
+            data-testid="mobile-tab-ward"
+            onClick={() => setMobilePane('ward')}
+            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              mobilePane === 'ward'
+                ? 'bg-[#0369A1] text-white'
+                : darkMode
+                  ? 'bg-slate-900 text-slate-300'
+                  : 'bg-white text-slate-700 border border-slate-200'
+            }`}
+          >
+            <UsersWardIcon className="w-3.5 h-3.5" />
+            <span className="truncate">{copy.tabWard}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mobile-tab-chart"
+            onClick={() => setMobilePane('chart')}
+            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              mobilePane === 'chart'
+                ? 'bg-[#0369A1] text-white'
+                : darkMode
+                  ? 'bg-slate-900 text-slate-300'
+                  : 'bg-white text-slate-700 border border-slate-200'
+            }`}
+          >
+            <HeartPulseIcon className="w-3.5 h-3.5" />
+            <span className="truncate">{copy.tabChart}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mobile-tab-cpoe"
+            onClick={() => setMobilePane('cpoe')}
+            className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+              mobilePane === 'cpoe'
+                ? 'bg-[#0369A1] text-white'
+                : darkMode
+                  ? 'bg-slate-900 text-slate-300'
+                  : 'bg-white text-slate-700 border border-slate-200'
+            }`}
+          >
+            <PillIcon className="w-3.5 h-3.5" />
+            <span className="truncate">{copy.tabCpoe}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Authentic 3-Column Clinical EHR Charting Shell */}
+      <main className="no-print flex-1 max-w-[1680px] w-full mx-auto p-3 sm:p-4">
+        <div className="grid grid-cols-1 xl:grid-cols-[290px_minmax(0,1fr)_395px] gap-3.5 items-start">
+          {/* LEFT COLUMN: Patient Ward Queue */}
+          <div
+            className={`${
+              mobilePane === 'ward' ? 'block' : 'hidden'
+            } xl:block xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)] xl:flex xl:flex-col`}
+          >
+            <WardQueueSidebar
+              rankedPatients={rankedPatients}
+              selectedPatientId={activePatient.id}
+              onSelectPatient={handleSelectPatient}
+              copy={copy}
+              darkMode={darkMode}
+            />
+          </div>
+
+          {/* CENTER COLUMN: Biomedical Monitor + Clinical Chart */}
+          <div
+            className={`${
+              mobilePane === 'chart' ? 'flex' : 'hidden'
+            } xl:flex flex-col gap-3.5 min-w-0`}
+          >
+            <BiomedicalMonitor
+              patient={activePatient}
+              news2={activeNews2}
+              onUpdateVitals={handleUpdateVitals}
+              onUpdateRhythm={handleUpdateRhythm}
+              onResetVitals={handleResetVitals}
+              copy={copy}
+              darkMode={darkMode}
+            />
+
+            <ClinicalChartPanel
+              patient={activePatient}
+              news2={activeNews2}
+              renal={activeRenal}
+              onSaveSoapNote={handleSaveSoapNote}
+              onExportCsv={handleExportCsv}
+              copy={copy}
+              darkMode={darkMode}
+            />
+          </div>
+
+          {/* RIGHT COLUMN: CPOE Safety Guard & HL7 FHIR R4 Portal */}
+          <div
+            className={`${
+              mobilePane === 'cpoe' ? 'block' : 'hidden'
+            } xl:block xl:sticky xl:top-[72px] xl:max-h-[calc(100vh-88px)] xl:flex xl:flex-col`}
+          >
+            <CpoeAndFhirPanel
+              patient={activePatient}
+              news2={activeNews2}
+              renal={activeRenal}
+              onAddMedication={handleAddMedication}
+              onRemoveMedication={handleRemoveMedication}
+              copy={copy}
+              darkMode={darkMode}
+            />
+          </div>
+        </div>
+      </main>
+
+      {/* Subtle Clinical Compliance Footer */}
+      <footer
+        className={`no-print border-t py-2.5 px-4 text-[11px] ${
+          darkMode
+            ? 'border-slate-800 bg-[#0D1627] text-slate-400'
+            : 'border-slate-200 bg-white text-slate-500'
+        }`}
+      >
+        <div className="max-w-[1680px] mx-auto flex flex-wrap items-center justify-between gap-2">
+          <span>
+            {copy.appName} • {copy.syntheticNotice}
+          </span>
+          <span className="font-mono">
+            RCP NEWS2 • Cockcroft-Gault PK • HL7 FHIR R4 • Engineered by Truong Van Tinh
+          </span>
+        </div>
+      </footer>
+
+      {/* Printable Formal A4 e-Prescription Modal & Print Sheet */}
+      <PrintablePrescription
+        patient={activePatient}
+        news2={activeNews2}
+        renal={activeRenal}
+        isOpen={showRxModal}
+        onClose={() => setShowRxModal(false)}
+        copy={copy}
+      />
+    </div>
+  );
+}
+
+export default App;
