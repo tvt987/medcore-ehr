@@ -37,6 +37,7 @@ export interface ClinicalCopy {
   monitorTitle: string;
   leadII: string;
   spo2Pleth: string;
+  capnographyEtco2: string;
   liveStream: string;
   paused: string;
   pause: string;
@@ -50,6 +51,14 @@ export interface ClinicalCopy {
   hideSimulator: string;
   resetVitals: string;
   stemiBanner: string;
+  alarmThresholdsTitle: string;
+  alarmHrHigh: string;
+  alarmSpo2Low: string;
+  alarmEtco2High: string;
+  alarmActivePrefix: string;
+  alarmSilence: string;
+  alarmSilenced: string;
+  paramEtco2: string;
   // NEWS2
   news2Title: string;
   news2Protocol: string;
@@ -101,7 +110,7 @@ export interface ClinicalCopy {
   mechanism: string;
   recommendation: string;
   saferAlternative: string;
-  // Override Modal
+  // Override Modal & Auto-Substitute
   cdsModalTitle: string;
   cdsModalSubtitle: string;
   overrideReasonLabel: string;
@@ -109,6 +118,18 @@ export interface ClinicalCopy {
   cancelOrderRecommended: string;
   overrideAndSign: string;
   orderSignedToast: string;
+  switchToSafeAlternative: string;
+  autoSubstituteCardTitle: string;
+  autoSubstituteVerified: string;
+  autoSubstituteToast: string;
+  // Admission Wizard
+  admitPatientBtn: string;
+  admissionModalTitle: string;
+  admissionModalSubtitle: string;
+  admissionSubmitBtn: string;
+  admissionLivePreview: string;
+  admissionSuccessToast: string;
+  inspectFhirBtn: string;
   // FHIR Inspector
   fhirInspectorTitle: string;
   fhirValidLabel: string;
@@ -160,6 +181,7 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     monitorTitle: 'Biomedical Telemetry Monitor',
     leadII: 'ECG LEAD-II (25 mm/s)',
     spo2Pleth: 'SpO2 PLETHYSMOGRAPH',
+    capnographyEtco2: 'CAPNOGRAPHY EtCO2 (mmHg)',
     liveStream: 'LIVE TELEMETRY',
     paused: 'SWEEP PAUSED',
     pause: 'Pause',
@@ -173,6 +195,14 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     hideSimulator: 'Hide Simulator',
     resetVitals: 'Reset Charted',
     stemiBanner: 'CRITICAL ECG ALERT: ST-SEGMENT ELEVATION DETECTED — ACTIVATE CATH LAB PROTOCOL',
+    alarmThresholdsTitle: 'Alarm Limits',
+    alarmHrHigh: 'HR High',
+    alarmSpo2Low: 'SpO2 Low',
+    alarmEtco2High: 'EtCO2 High',
+    alarmActivePrefix: 'TELEMETRY ALARM',
+    alarmSilence: 'Acknowledge',
+    alarmSilenced: 'Acknowledged',
+    paramEtco2: 'EtCO2',
     news2Title: 'RCP NEWS2 Early Warning Assessment',
     news2Protocol: 'Escalation Protocol',
     monitoringFreq: 'Monitoring Cadence',
@@ -229,6 +259,18 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     cancelOrderRecommended: 'Cancel Order (Recommended)',
     overrideAndSign: 'Document Override & Sign',
     orderSignedToast: 'Medication order signed and transmitted to HL7 FHIR R4 Bundle.',
+    switchToSafeAlternative: 'Switch to Safe Alternative',
+    autoSubstituteCardTitle: '1-Click Verified Clinical Auto-Substitute',
+    autoSubstituteVerified: 'Re-verified Clear against active meds, allergies & CrCl',
+    autoSubstituteToast: 'Switched to safe RxNorm alternative and re-verified clinical safety.',
+    admitPatientBtn: 'Admit Patient',
+    admissionModalTitle: 'New Inpatient Admission Wizard',
+    admissionModalSubtitle:
+      'Enter patient demographics, renal markers, allergies & initial vitals to compute RCP NEWS2, Cockcroft-Gault CrCl, and an HL7 FHIR R4 Bundle.',
+    admissionSubmitBtn: 'Admit & Generate FHIR R4 Bundle',
+    admissionLivePreview: 'Live Admission Acuity & Renal Preview',
+    admissionSuccessToast: 'Admitted inpatient to ward queue & generated validated HL7 FHIR R4 Bundle.',
+    inspectFhirBtn: 'Inspect FHIR R4',
     fhirInspectorTitle: 'HL7 FHIR R4 Bundle Inspector',
     fhirValidLabel: 'R4 Schema Valid',
     fhirCopy: 'Copy JSON',
@@ -276,6 +318,7 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     monitorTitle: 'Máy Theo Dõi Dấu Hiệu Sinh Tồn Thời Gian Thực',
     leadII: 'ĐIỆN TÂM ĐỒ CHUYỂN ĐẠO II (25 mm/s)',
     spo2Pleth: 'SÓNG MẠCH SpO2 (PPG)',
+    capnographyEtco2: 'THÁN ĐỒ CAPNOGRAPHY EtCO2 (mmHg)',
     liveStream: 'TÍN HIỆU TRỰC TIẾP',
     paused: 'ĐÃ TẠM DỪNG',
     pause: 'Tạm dừng',
@@ -289,6 +332,14 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     hideSimulator: 'Ẩn Mô Phỏng',
     resetVitals: 'Khôi Phục Hồ Sơ',
     stemiBanner: 'CẢNH BÁO ECG KHẨN: PHÁT HIỆN ST CHÊNH LÊN — KÍCH HOẠT QUY TRÌNH CAN THIỆP MẠCH VÀNH',
+    alarmThresholdsTitle: 'Ngưỡng Cảnh Báo',
+    alarmHrHigh: 'Mạch Cao',
+    alarmSpo2Low: 'SpO2 Thấp',
+    alarmEtco2High: 'EtCO2 Cao',
+    alarmActivePrefix: 'CẢNH BÁO MONITOR',
+    alarmSilence: 'Xác Nhận',
+    alarmSilenced: 'Đã Xác Nhận',
+    paramEtco2: 'EtCO2',
     news2Title: 'Đánh Giá Cảnh Báo Sớm RCP NEWS2',
     news2Protocol: 'Phác Đồ Xử Trí',
     monitoringFreq: 'Tần Suất Theo Dõi',
@@ -345,6 +396,18 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     cancelOrderRecommended: 'Hủy Y Lệnh (Khuyến Nghị)',
     overrideAndSign: 'Ghi Nhận Ngoại Lệ & Ký',
     orderSignedToast: 'Đã ký y lệnh và cập nhật đồng bộ vào gói HL7 FHIR R4.',
+    switchToSafeAlternative: 'Chuyển Sang Thuốc Thay Thế An Toàn',
+    autoSubstituteCardTitle: 'Tự Động Thay Thế Lâm Sàng An Toàn (1-Click)',
+    autoSubstituteVerified: 'Đã kiểm duyệt an toàn: không tương tác, không dị ứng & phù hợp CrCl',
+    autoSubstituteToast: 'Đã chuyển sang thuốc RxNorm an toàn và kiểm duyệt lại toàn bộ.',
+    admitPatientBtn: 'Nhập Viện Mới',
+    admissionModalTitle: 'Trình Nhập Viện Nội Trú Mới',
+    admissionModalSubtitle:
+      'Nhập thông tin bệnh nhân, creatinin huyết thanh, tiền sử dị ứng & sinh hiệu ban đầu để tính NEWS2, CrCl và khởi tạo HL7 FHIR R4 Bundle.',
+    admissionSubmitBtn: 'Nhập Viện & Khởi Tạo FHIR R4 Bundle',
+    admissionLivePreview: 'Xem Trước Phân Tầng NEWS2 & Chức Năng Thận',
+    admissionSuccessToast: 'Đã nhập viện nội trú vào hàng đợi khoa & tạo HL7 FHIR R4 Bundle hợp lệ.',
+    inspectFhirBtn: 'Xem FHIR R4',
     fhirInspectorTitle: 'Trình Kiểm Tra Gói Dữ Liệu HL7 FHIR R4',
     fhirValidLabel: 'Hợp Lệ Chuẩn R4',
     fhirCopy: 'Sao Chép JSON',

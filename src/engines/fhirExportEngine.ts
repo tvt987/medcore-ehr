@@ -328,6 +328,23 @@ export function buildFhirR4Bundle(
       effectiveDateTime: timestamp,
     }),
     createObservation({
+      id: `obs-etco2-${patient.id}`,
+      patientRef,
+      encounterRef,
+      loincCode: '19889-5',
+      loincDisplay: 'Carbon dioxide [Partial pressure] in Exhaled gas --at end expiration (EtCO2)',
+      value: patient.vitals.etco2MmHg ?? 38,
+      unit: 'mmHg',
+      ucumCode: 'mm[Hg]',
+      effectiveDateTime: timestamp,
+      interpretationCode:
+        (patient.vitals.etco2MmHg ?? 38) > 45
+          ? 'H'
+          : (patient.vitals.etco2MmHg ?? 38) < 35
+            ? 'L'
+            : 'N',
+    }),
+    createObservation({
       id: `obs-temp-${patient.id}`,
       patientRef,
       encounterRef,

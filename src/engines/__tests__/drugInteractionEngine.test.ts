@@ -296,3 +296,75 @@ describe('Renal Dose Adjustment & Weight-Based Dosing Engine', () => {
     );
   });
 });
+
+describe('1-Click Smart Clinical Auto-Substitute Engine (CDS Verified Alternatives)', () => {
+  it('auto-substitutes Azithromycin (RxNorm 18631) for Amoxicillin in Penicillin-allergic patient and verifies clear safety', () => {
+    const blocked = evaluateCpoeOrder(elenaVance, 'amoxicillin');
+    expect(blocked.hasBlockingAlert).toBe(true);
+    expect(blocked.safeSubstitute).not.toBeNull();
+    expect(blocked.safeSubstitute?.targetDrugId).toBe('azithromycin');
+    expect(blocked.safeSubstitute?.rxNormCode).toBe('18631');
+    expect(blocked.safeSubstitute?.hasBlockingAlert).toBe(false);
+
+    const recheck = evaluateCpoeOrder(elenaVance, blocked.safeSubstitute!.targetDrugId);
+    expect(recheck.hasBlockingAlert).toBe(false);
+    expect(recheck.highestSeverity).toBe('clear');
+  });
+
+  it('auto-substitutes Acetaminophen (RxNorm 161) when Warfarin + Aspirin Major DDI fires', () => {
+    const blocked = evaluateCpoeOrder(marcusChen, 'aspirin');
+    expect(blocked.hasBlockingAlert).toBe(true);
+    expect(blocked.safeSubstitute?.targetDrugId).toBe('acetaminophen');
+    expect(blocked.safeSubstitute?.rxNormCode).toBe('161');
+    expect(blocked.safeSubstitute?.verifiedSeverity).toBe('clear');
+
+    const recheck = evaluateCpoeOrder(marcusChen, 'acetaminophen');
+    expect(recheck.hasBlockingAlert).toBe(false);
+    expect(recheck.drugInteractions).toHaveLength(0);
+  });
+
+  it('auto-substitutes Ranolazine (non-nitrate antianginal) when Sildenafil + Nitroglycerin Major DDI fires', () => {
+    const blocked = evaluateCpoeOrder(elenaVance, 'sildenafil');
+    expect(blocked.hasBlockingAlert).toBe(true);
+    expect(blocked.safeSubstitute?.targetDrugId).toBe('ranolazine');
+    expect(blocked.safeSubstitute?.rxNormCode).toBe('35829');
+    expect(blocked.safeSubstitute?.hasBlockingAlert).toBe(false);
+
+    const recheck = evaluateCpoeOrder(elenaVance, 'ranolazine');
+    expect(recheck.hasBlockingAlert).toBe(false);
+  });
+
+  it('auto-substitutes Linagliptin (renal-neutral DPP-4i) when Metformin is contraindicated at CrCl < 30 mL/min', () => {
+    const blocked = evaluateCpoeOrder(elenaVance, 'metformin');
+    expect(blocked.hasBlockingAlert).toBe(true);
+    expect(blocked.safeSubstitute?.targetDrugId).toBe('linagliptin');
+    expect(blocked.safeSubstitute?.triggerType).toBe('renal');
+    expect(blocked.safeSubstitute?.verifiedSeverity).toBe('clear');
+
+    const recheck = evaluateCpoeOrder(elenaVance, 'linagliptin');
+    expect(recheck.hasBlockingAlert).toBe(false);
+    expect(recheck.renalAlert).toBeNull();
+  });
+
+  it('auto-substitutes Azithromycin for Clarithromycin on Simvastatin + Warfarin regimen to avoid CYP3A4 toxicity', () => {
+    const blocked = evaluateCpoeOrder(marcusChen, 'clarithromycin');
+    expect(blocked.hasBlockingAlert).toBe(true);
+    expect(blocked.safeSubstitute?.targetDrugId).toBe('azithromycin');
+    expect(blocked.safeSubstitute?.verifiedSeverity).toBe('clear');
+  });
+
+  it('auto-substitutes Doxycycline for TMP-SMX in Sulfa-allergic patient on Warfarin', () => {
+    const blocked = evaluateCpoeOrder(marcusChen, 'tmp_smx');
+    expect(blocked.hasBlockingAlert).toBe(true);
+    expect(blocked.safeSubstitute?.targetDrugId).toBe('doxycycline');
+    expect(blocked.safeSubstitute?.rxNormCode).toBe('3640');
+    expect(blocked.safeSubstitute?.verifiedSeverity).toBe('clear');
+  });
+
+  it('auto-substitutes Furosemide for Spironolactone when Lisinopril hyperkalemia DDI fires', () => {
+    const blocked = evaluateCpoeOrder(marcusChen, 'spironolactone');
+    expect(blocked.hasBlockingAlert).toBe(true);
+    expect(blocked.safeSubstitute?.targetDrugId).toBe('furosemide');
+    expect(blocked.safeSubstitute?.verifiedSeverity).toBe('clear');
+  });
+});

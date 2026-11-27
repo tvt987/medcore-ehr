@@ -10,6 +10,7 @@ import type {
   PatientRecord,
   RenalDoseAlert,
   RenalFunctionAssessment,
+  SafeSubstituteRecommendation,
   WeightBasedDoseCheck,
 } from './types';
 
@@ -387,6 +388,88 @@ export const CLINICAL_FORMULARY: FormularyDrug[] = [
     therapeuticMgPerKgDayMax: 60,
     maxDailyDoseMg: 3000,
     indication: 'Non-NSAID Antipyretic / Mild-Moderate Analgesia',
+  },
+  {
+    id: 'azithromycin',
+    genericName: 'Azithromycin',
+    brandExample: 'Zithromax',
+    rxNormCode: '18631',
+    drugClass: 'macrolide',
+    route: 'PO',
+    defaultSingleDoseMg: 500,
+    defaultDosesPerDay: 1,
+    defaultFrequencyLabel: 'Once daily (Day 1 load, then 250 mg q24h)',
+    therapeuticMgPerKgDayMin: 4,
+    therapeuticMgPerKgDayMax: 12,
+    maxDailyDoseMg: 500,
+    indication: 'Penicillin-Safe / Non-CYP3A4 Macrolide Antibiotic',
+  },
+  {
+    id: 'doxycycline',
+    genericName: 'Doxycycline',
+    brandExample: 'Vibramycin',
+    rxNormCode: '3640',
+    drugClass: 'tetracycline',
+    route: 'PO',
+    defaultSingleDoseMg: 100,
+    defaultDosesPerDay: 2,
+    defaultFrequencyLabel: 'q12h with full glass of water',
+    therapeuticMgPerKgDayMin: 1.5,
+    therapeuticMgPerKgDayMax: 4.5,
+    maxDailyDoseMg: 200,
+    indication: 'Sulfa-Safe / Beta-Lactam-Safe Broad-Spectrum Antimicrobial',
+  },
+  {
+    id: 'pantoprazole',
+    genericName: 'Pantoprazole',
+    brandExample: 'Protonix',
+    rxNormCode: '40790',
+    drugClass: 'ppi',
+    route: 'PO',
+    defaultSingleDoseMg: 40,
+    defaultDosesPerDay: 1,
+    defaultFrequencyLabel: 'Once daily before breakfast',
+    maxDailyDoseMg: 80,
+    indication: 'Clopidogrel-Safe PPI (Minimal CYP2C19 Inhibition)',
+  },
+  {
+    id: 'ranolazine',
+    genericName: 'Ranolazine',
+    brandExample: 'Ranexa',
+    rxNormCode: '35829',
+    drugClass: 'antianginal',
+    route: 'PO',
+    defaultSingleDoseMg: 500,
+    defaultDosesPerDay: 2,
+    defaultFrequencyLabel: 'q12h extended-release',
+    maxDailyDoseMg: 2000,
+    indication: 'Non-Nitrate / Hemodynamically Neutral Antianginal',
+  },
+  {
+    id: 'linagliptin',
+    genericName: 'Linagliptin',
+    brandExample: 'Tradjenta',
+    rxNormCode: '1100699',
+    drugClass: 'dpp4_inhibitor',
+    route: 'PO',
+    defaultSingleDoseMg: 5,
+    defaultDosesPerDay: 1,
+    defaultFrequencyLabel: 'Once daily (no renal dose adjustment required)',
+    maxDailyDoseMg: 5,
+    indication: 'CKD-Safe Glycemic Therapy (Biliary Elimination)',
+  },
+  {
+    id: 'furosemide',
+    genericName: 'Furosemide',
+    brandExample: 'Lasix',
+    rxNormCode: '4603',
+    drugClass: 'loop_diuretic',
+    route: 'PO',
+    defaultSingleDoseMg: 40,
+    defaultDosesPerDay: 1,
+    defaultFrequencyLabel: 'Once daily in morning',
+    maxDailyDoseMg: 160,
+    indication: 'Potassium-Wasting Loop Diuretic (Volume Overload / HF)',
   },
 ];
 
@@ -864,11 +947,193 @@ export function checkRenalDosing(
   return null;
 }
 
-/**
- * Master CPOE Safety Evaluation combining Drug-Drug, Allergy Cross-Reactivity,
- * Cockcroft-Gault Renal Dosing, and Weight-Based Pharmacokinetics.
- */
-export function evaluateCpoeOrder(
+interface SubstituteCandidate {
+  drugId: string;
+  triggerType: 'allergy' | 'ddi' | 'renal';
+  rationale: string;
+}
+
+const SEVERITY_RANK: Record<CpoeSafetyReport['highestSeverity'], number> = {
+  clear: 0,
+  minor: 1,
+  moderate: 2,
+  major: 3,
+  critical: 4,
+};
+
+function buildCandidateSubstitutes(report: CpoeSafetyReport): SubstituteCandidate[] {
+  const candidates: SubstituteCandidate[] = [];
+  const drug = report.candidateDrug;
+
+  // 1. Allergy-driven substitutions (highest safety priority)
+  for (const alg of report.allergyAlerts) {
+    if (
+      drug.drugClass === 'penicillin' ||
+      drug.drugClass === 'cephalosporin_1st_gen'
+    ) {
+      candidates.push(
+        {
+          drugId: 'azithromycin',
+          triggerType: 'allergy',
+          rationale: `Non-beta-lactam macrolide safe for documented ${alg.allergenSubstance} allergy (zero beta-lactam cross-reactivity).`,
+        },
+        {
+          drugId: 'doxycycline',
+          triggerType: 'allergy',
+          rationale: `Tetracycline alternative avoiding ${alg.allergenSubstance} hypersensitivity.`,
+        },
+        {
+          drugId: 'ciprofloxacin',
+          triggerType: 'allergy',
+          rationale: `Fluoroquinolone antimicrobial avoiding ${alg.allergenSubstance} cross-reactivity.`,
+        }
+      );
+    } else if (
+      drug.drugClass === 'nsaid' ||
+      drug.id === 'aspirin'
+    ) {
+      candidates.push({
+        drugId: 'acetaminophen',
+        triggerType: 'allergy',
+        rationale: `Non-COX-1 analgesic/antipyretic avoiding ${alg.allergenSubstance} cross-reactive bronchospasm.`,
+      });
+    } else if (drug.drugClass === 'sulfonamide') {
+      candidates.push(
+        {
+          drugId: 'doxycycline',
+          triggerType: 'allergy',
+          rationale: `Sulfa-free broad-spectrum antimicrobial safe in documented ${alg.allergenSubstance} hypersensitivity.`,
+        },
+        {
+          drugId: 'azithromycin',
+          triggerType: 'allergy',
+          rationale: `Macrolide alternative avoiding sulfonamide SJS/allergy risk.`,
+        }
+      );
+    }
+  }
+
+  // 2. Drug-Drug Interaction-driven substitutions
+  for (const ddi of report.drugInteractions) {
+    switch (ddi.ruleId) {
+      case 'ddi-warfarin-aspirin':
+      case 'ddi-lisinopril-ibuprofen':
+      case 'ddi-aspirin-ibuprofen':
+        candidates.push({
+          drugId: 'acetaminophen',
+          triggerType: 'ddi',
+          rationale: `Replaces ${drug.genericName} with non-NSAID Acetaminophen to eliminate synergistic GI bleeding / nephrotoxicity with ${ddi.interactingWithDrugName}.`,
+        });
+        break;
+      case 'ddi-sildenafil-nitroglycerin':
+        candidates.push(
+          {
+            drugId: 'ranolazine',
+            triggerType: 'ddi',
+            rationale: `Hemodynamically neutral antianginal without nitric-oxide/cGMP vasodilation collapse with ${ddi.interactingWithDrugName}.`,
+          },
+          {
+            drugId: 'metoprolol',
+            triggerType: 'ddi',
+            rationale: `Non-nitrate beta-blocker rate/demand control avoiding PDE-5 + Nitrate hypotension.`,
+          }
+        );
+        break;
+      case 'ddi-clarithromycin-simvastatin':
+      case 'ddi-warfarin-clarithromycin':
+        candidates.push(
+          {
+            drugId: 'azithromycin',
+            triggerType: 'ddi',
+            rationale: `Minimal CYP3A4/CYP2C9 inhibition compared to Clarithromycin — eliminates rhabdomyolysis & INR surge risk with ${ddi.interactingWithDrugName}.`,
+          },
+          {
+            drugId: 'doxycycline',
+            triggerType: 'ddi',
+            rationale: `Non-CYP3A4 antimicrobial safe alongside statin/warfarin therapy.`,
+          }
+        );
+        break;
+      case 'ddi-lisinopril-spironolactone':
+        candidates.push({
+          drugId: 'furosemide',
+          triggerType: 'ddi',
+          rationale: `Potassium-wasting loop diuretic avoiding severe hyperkalemia (K+ > 6.0 mEq/L) with ${ddi.interactingWithDrugName}.`,
+        });
+        break;
+      case 'ddi-warfarin-tmp-smx':
+        candidates.push(
+          {
+            drugId: 'doxycycline',
+            triggerType: 'ddi',
+            rationale: `Avoids CYP2C9 S-warfarin inhibition and acute INR elevation triggered by TMP-SMX.`,
+          },
+          {
+            drugId: 'azithromycin',
+            triggerType: 'ddi',
+            rationale: `Low-interaction antimicrobial alternative for patients on Warfarin.`,
+          }
+        );
+        break;
+      case 'ddi-metformin-contrast':
+        candidates.push({
+          drugId: 'linagliptin',
+          triggerType: 'ddi',
+          rationale: `Renally neutral glycemic agent avoiding peri-contrast Metformin-Associated Lactic Acidosis (MALA).`,
+        });
+        break;
+      case 'ddi-morphine-lorazepam':
+        candidates.push({
+          drugId: 'acetaminophen',
+          triggerType: 'ddi',
+          rationale: `Non-opioid multimodal analgesia eliminating FDA Boxed Warning respiratory depression with ${ddi.interactingWithDrugName}.`,
+        });
+        break;
+      case 'ddi-omeprazole-clopidogrel':
+        candidates.push({
+          drugId: 'pantoprazole',
+          triggerType: 'ddi',
+          rationale: `Minimal CYP2C19 inhibition — preserves active Clopidogrel antiplatelet conversion.`,
+        });
+        break;
+      default:
+        break;
+    }
+  }
+
+  // 3. Renal Contraindication-driven substitutions (Cockcroft-Gault CrCl < threshold)
+  if (report.renalAlert) {
+    if (drug.id === 'metformin') {
+      candidates.push({
+        drugId: 'linagliptin',
+        triggerType: 'renal',
+        rationale: `Biliary-excreted DPP-4 inhibitor requiring zero renal dose adjustment at CrCl ${report.renalAlert.patientCrCl} mL/min (eliminates MALA risk).`,
+      });
+    } else if (drug.id === 'spironolactone') {
+      candidates.push({
+        drugId: 'furosemide',
+        triggerType: 'renal',
+        rationale: `Potassium-wasting loop diuretic safer than Spironolactone in CKD (CrCl ${report.renalAlert.patientCrCl} mL/min).`,
+      });
+    } else if (drug.id === 'ibuprofen') {
+      candidates.push({
+        drugId: 'acetaminophen',
+        triggerType: 'renal',
+        rationale: `Renally safe non-NSAID analgesic avoiding prostaglandin-mediated AKI at CrCl ${report.renalAlert.patientCrCl} mL/min.`,
+      });
+    } else if (drug.id === 'morphine') {
+      candidates.push({
+        drugId: 'acetaminophen',
+        triggerType: 'renal',
+        rationale: `Avoids renally cleared neurotoxic M6G metabolite accumulation at CrCl ${report.renalAlert.patientCrCl} mL/min.`,
+      });
+    }
+  }
+
+  return candidates;
+}
+
+function evaluateCpoeOrderCore(
   patient: PatientRecord,
   drugId: string,
   customSingleDoseMg?: number,
@@ -933,6 +1198,98 @@ export function evaluateCpoeOrder(
     renalAlert,
     weightDoseCheck,
     renalFunction,
+  };
+}
+
+/**
+ * Evaluates prioritized clinically indicated safe RxNorm substitute candidates against
+ * the patient's active medications, allergies, and Cockcroft-Gault renal clearance.
+ * Returns the highest-safety verified non-blocking substitute, or null if none applies.
+ */
+export function findSafeClinicalSubstitute(
+  patient: PatientRecord,
+  safetyReport: CpoeSafetyReport
+): SafeSubstituteRecommendation | null {
+  const candidates = buildCandidateSubstitutes(safetyReport);
+  if (candidates.length === 0) return null;
+
+  const seen = new Set<string>();
+  const verifiedOptions: Array<{
+    candidate: SubstituteCandidate;
+    drug: FormularyDrug;
+    report: CpoeSafetyReport;
+  }> = [];
+
+  for (const candidate of candidates) {
+    if (seen.has(candidate.drugId) || candidate.drugId === safetyReport.candidateDrug.id) {
+      continue;
+    }
+    seen.add(candidate.drugId);
+
+    const drug = getFormularyDrug(candidate.drugId);
+    if (!drug) continue;
+
+    // Re-run full DDI + Allergy + Renal + Weight PK evaluation on the candidate substitute
+    const verifiedReport = evaluateCpoeOrderCore(
+      patient,
+      drug.id,
+      drug.defaultSingleDoseMg,
+      drug.defaultDosesPerDay
+    );
+
+    if (!verifiedReport.hasBlockingAlert) {
+      verifiedOptions.push({ candidate, drug, report: verifiedReport });
+    }
+  }
+
+  if (verifiedOptions.length === 0) return null;
+
+  verifiedOptions.sort(
+    (a, b) =>
+      SEVERITY_RANK[a.report.highestSeverity] - SEVERITY_RANK[b.report.highestSeverity]
+  );
+
+  const best = verifiedOptions[0];
+  return {
+    targetDrugId: best.drug.id,
+    targetDrugName: best.drug.genericName,
+    rxNormCode: best.drug.rxNormCode,
+    route: best.drug.route,
+    singleDoseMg: best.drug.defaultSingleDoseMg,
+    dosesPerDay: best.drug.defaultDosesPerDay,
+    frequencyLabel: best.drug.defaultFrequencyLabel,
+    triggerType: best.candidate.triggerType,
+    rationale: best.candidate.rationale,
+    verifiedSeverity: best.report.highestSeverity,
+    hasBlockingAlert: best.report.hasBlockingAlert,
+  };
+}
+
+/**
+ * Master CPOE Safety Evaluation combining Drug-Drug, Allergy Cross-Reactivity,
+ * Cockcroft-Gault Renal Dosing, Weight-Based Pharmacokinetics, and Verified Safe Auto-Substitute.
+ */
+export function evaluateCpoeOrder(
+  patient: PatientRecord,
+  drugId: string,
+  customSingleDoseMg?: number,
+  customDosesPerDay?: number
+): CpoeSafetyReport {
+  const coreReport = evaluateCpoeOrderCore(
+    patient,
+    drugId,
+    customSingleDoseMg,
+    customDosesPerDay
+  );
+
+  const safeSubstitute =
+    coreReport.hasBlockingAlert || coreReport.highestSeverity === 'moderate'
+      ? findSafeClinicalSubstitute(patient, coreReport)
+      : null;
+
+  return {
+    ...coreReport,
+    safeSubstitute,
   };
 }
 

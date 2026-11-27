@@ -1,0 +1,501 @@
+openapi: 3.1.0
+info:
+  title: MedCore Clinical EHR — HL7 FHIR R4 & CPOE CDS API
+  version: 2.0.0
+  summary: Enterprise Clinical Decision Support, RCP NEWS2 Triage, and HL7 FHIR R4 Interoperability API
+  description: >
+    Production-grade FastAPI HealthTech service powering MedCore Clinical EHR v2.0.
+    Implements Royal College of Physicians NEWS2 acuity scoring (0-20, Scale 1 & Scale 2),
+    Cockcroft-Gault Creatinine Clearance, 30-drug RxNorm CPOE Drug-Drug Interaction &
+    Allergy Cross-Reactivity checks with verified safe auto-substitutes, and HL7 FHIR R4
+    interoperability endpoints with HIPAA-style zero-PHI structured audit headers.
+  contact:
+    name: Truong Van Tinh — Solution Architect & Staff Full-Stack Engineer
+    url: https://github.com/tvt987/medcore-ehr
+servers:
+  - url: http://localhost:8000
+    description: Local FastAPI Uvicorn Server
+  - url: http://localhost:8080
+    description: Docker Compose Reverse Proxy (Nginx -> FastAPI)
+
+tags:
+  - name: System
+    description: Service health and clinical engine telemetry
+  - name: Triage
+    description: Royal College of Physicians (RCP) NEWS2 scoring
+  - name: CPOE Clinical Decision Support
+    description: Drug-Drug Interaction, Allergy Cross-Reactivity, Cockcroft-Gault PK & Safe Auto-Substitute
+  - name: HL7 FHIR R4
+    description: Spec-compliant HL7 FHIR R4 Patient, Admission, and $everything Bundle endpoints
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Clinical API health check
+      operationId: getHealth
+      responses:
+        "200":
+          description: Service operational with active formulary and census counts
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+            X-Audit-Timestamp:
+              $ref: "#/components/headers/XAuditTimestamp"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/v1/triage/news2:
+    post:
+      tags: [Triage]
+      summary: Compute RCP NEWS2 score, red-flag parameters, MAP & escalation protocol
+      operationId: computeNews2Triage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VitalSignsInput"
+      responses:
+        "200":
+          description: RCP NEWS2 assessment computed
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/News2Assessment"
+        "422":
+          description: Validation error on non-physiological vital inputs
+
+  /api/v1/cds/check-order:
+    post:
+      tags: [CPOE Clinical Decision Support]
+      summary: Evaluate candidate medication order for DDI, allergy cross-reactivity, renal CrCl & safe auto-substitute
+      operationId: checkCpoeOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CdsCheckOrderRequest"
+      responses:
+        "200":
+          description: Complete CPOE Clinical Decision Support safety report with verified safe substitute
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CdsSafetyReportResponse"
+        "404":
+          description: Patient ID or formulary drug ID not found
+        "422":
+          description: Missing patient context or invalid dosing inputs
+
+  /fhir/Patient:
+    get:
+      tags: [HL7 FHIR R4]
+      summary: List inpatient cohort as HL7 FHIR R4 searchset Bundle sorted by RCP NEWS2 acuity
+      operationId: listFhirPatients
+      responses:
+        "200":
+          description: HL7 FHIR R4 Bundle (type=searchset) sorted Critical -> Stable
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+          content:
+            application/fhir+json:
+              schema:
+                $ref: "#/components/schemas/FhirBundle"
+    post:
+      tags: [HL7 FHIR R4]
+      summary: Admit new inpatient, compute NEWS2 & CrCl, and return validated HL7 FHIR R4 collection Bundle
+      operationId: admitFhirPatient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatientAdmissionRequest"
+      responses:
+        "201":
+          description: Inpatient admitted and complete HL7 FHIR R4 collection Bundle generated
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+          content:
+            application/fhir+json:
+              schema:
+                $ref: "#/components/schemas/FhirBundle"
+        "422":
+          description: Invalid admission demographics or vital signs
+
+  /fhir/Patient/{patient_id}/$everything:
+    get:
+      tags: [HL7 FHIR R4]
+      summary: Export complete HL7 FHIR R4 collection Bundle for an inpatient encounter
+      operationId: getFhirPatientEverything
+      parameters:
+        - name: patient_id
+          in: path
+          required: true
+          description: Inpatient resource identifier (e.g., pat-elena-vance)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Complete HL7 FHIR R4 Bundle (Patient, Encounter, LOINC Observations incl. EtCO2 19889-5, SNOMED NEWS2, AllergyIntolerance, RxNorm MedicationRequests)
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+          content:
+            application/fhir+json:
+              schema:
+                $ref: "#/components/schemas/FhirBundle"
+        "404":
+          description: Patient not found (returns HL7 FHIR R4 OperationOutcome)
+          content:
+            application/fhir+json:
+              schema:
+                $ref: "#/components/schemas/FhirOperationOutcome"
+
+components:
+  headers:
+    XAuditRequestId:
+      description: Unique HIPAA-style correlation ID echoed or generated for every request
+      schema:
+        type: string
+        format: uuid
+    XAuditTimestamp:
+      description: UTC ISO-8601 timestamp recorded in the structured zero-PHI audit trail
+      schema:
+        type: string
+        format: date-time
+
+  schemas:
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - service
+        - version
+        - fhir_version
+        - formulary_drug_count
+        - active_inpatient_count
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum: [healthy]
+        service:
+          type: string
+        version:
+          type: string
+        fhir_version:
+          type: string
+          example: "4.0.1"
+        formulary_drug_count:
+          type: integer
+        active_inpatient_count:
+          type: integer
+        timestamp:
+          type: string
+          format: date-time
+
+    VitalSignsInput:
+      type: object
+      required:
+        - respiration_rate
+        - spo2
+        - systolic_bp
+        - diastolic_bp
+        - heart_rate
+        - temperature_c
+      properties:
+        respiration_rate:
+          type: number
+          minimum: 4
+          maximum: 60
+        spo2:
+          type: number
+          minimum: 50
+          maximum: 100
+        spo2_scale:
+          type: integer
+          enum: [1, 2]
+          default: 1
+        supplemental_o2:
+          type: boolean
+          default: false
+        systolic_bp:
+          type: number
+          minimum: 40
+          maximum: 280
+        diastolic_bp:
+          type: number
+          minimum: 20
+          maximum: 180
+        heart_rate:
+          type: number
+          minimum: 20
+          maximum: 250
+        etco2_mmhg:
+          type: number
+          minimum: 10
+          maximum: 80
+          default: 38
+        consciousness:
+          type: string
+          enum: [A, C, V, P, U]
+          default: A
+        temperature_c:
+          type: number
+          minimum: 30.0
+          maximum: 43.0
+
+    News2Breakdown:
+      type: object
+      required:
+        - respiration_rate
+        - spo2
+        - supplemental_o2
+        - systolic_bp
+        - heart_rate
+        - consciousness
+        - temperature_c
+      properties:
+        respiration_rate: { type: integer }
+        spo2: { type: integer }
+        supplemental_o2: { type: integer }
+        systolic_bp: { type: integer }
+        heart_rate: { type: integer }
+        consciousness: { type: integer }
+        temperature_c: { type: integer }
+
+    News2Assessment:
+      type: object
+      required:
+        - total_score
+        - breakdown
+        - has_single_red_score
+        - red_score_parameters
+        - risk_level
+        - risk_label
+        - monitoring_frequency
+        - clinical_response
+        - mean_arterial_pressure
+      properties:
+        total_score:
+          type: integer
+          minimum: 0
+          maximum: 20
+        breakdown:
+          $ref: "#/components/schemas/News2Breakdown"
+        has_single_red_score:
+          type: boolean
+        red_score_parameters:
+          type: array
+          items: { type: string }
+        risk_level:
+          type: string
+          enum: [low, low_medium, medium, high]
+        risk_label:
+          type: string
+        monitoring_frequency:
+          type: string
+        clinical_response:
+          type: string
+        mean_arterial_pressure:
+          type: integer
+
+    AllergyRecord:
+      type: object
+      required: [id, substance, allergen_class]
+      properties:
+        id: { type: string }
+        substance: { type: string }
+        allergen_class: { type: string }
+        reaction: { type: string }
+        severity:
+          type: string
+          enum: [mild, moderate, severe_anaphylaxis]
+        recorded_date: { type: string }
+        snomed_code: { type: string }
+
+    ActiveMedicationOrder:
+      type: object
+      required: [order_id, drug_id, generic_name, rxnorm_code, dose_mg, doses_per_day, route, frequency_label]
+      properties:
+        order_id: { type: string }
+        drug_id: { type: string }
+        generic_name: { type: string }
+        rxnorm_code: { type: string }
+        dose_mg: { type: number }
+        doses_per_day: { type: integer }
+        route:
+          type: string
+          enum: [PO, IV, SL, SC]
+        frequency_label: { type: string }
+        prescriber: { type: string }
+        ordered_at: { type: string }
+        override_reason:
+          type: [string, "null"]
+
+    PatientAdmissionRequest:
+      type: object
+      required: [full_name, age_years, sex, weight_kg, serum_creatinine_mg_dl, vitals]
+      properties:
+        full_name: { type: string, minLength: 2 }
+        age_years: { type: integer, minimum: 1, maximum: 139 }
+        sex: { type: string, enum: [male, female] }
+        weight_kg: { type: number, exclusiveMinimum: 0 }
+        height_cm: { type: number, default: 170 }
+        serum_creatinine_mg_dl: { type: number, exclusiveMinimum: 0 }
+        ward: { type: [string, "null"] }
+        bed: { type: [string, "null"] }
+        primary_diagnosis: { type: string }
+        icd10_code: { type: string }
+        vitals:
+          $ref: "#/components/schemas/VitalSignsInput"
+        allergies:
+          type: array
+          items: { $ref: "#/components/schemas/AllergyRecord" }
+        medications:
+          type: array
+          items: { $ref: "#/components/schemas/ActiveMedicationOrder" }
+
+    CdsCheckOrderRequest:
+      type: object
+      required: [drug_id]
+      properties:
+        patient_id:
+          type: [string, "null"]
+        patient_context:
+          type: ["object", "null"]
+          properties:
+            age_years: { type: integer }
+            sex: { type: string, enum: [male, female] }
+            weight_kg: { type: number }
+            serum_creatinine_mg_dl: { type: number }
+            allergies:
+              type: array
+              items: { $ref: "#/components/schemas/AllergyRecord" }
+            medications:
+              type: array
+              items: { $ref: "#/components/schemas/ActiveMedicationOrder" }
+        drug_id:
+          type: string
+        single_dose_mg:
+          type: [number, "null"]
+        doses_per_day:
+          type: [integer, "null"]
+
+    SafeSubstituteModel:
+      type: object
+      required:
+        - target_drug_id
+        - target_drug_name
+        - rxnorm_code
+        - route
+        - single_dose_mg
+        - doses_per_day
+        - frequency_label
+        - trigger_type
+        - rationale
+        - verified_severity
+        - has_blocking_alert
+      properties:
+        target_drug_id: { type: string }
+        target_drug_name: { type: string }
+        rxnorm_code: { type: string }
+        route: { type: string, enum: [PO, IV, SL, SC] }
+        single_dose_mg: { type: number }
+        doses_per_day: { type: integer }
+        frequency_label: { type: string }
+        trigger_type: { type: string, enum: [allergy, ddi, renal] }
+        rationale: { type: string }
+        verified_severity: { type: string, enum: [critical, major, moderate, minor, clear] }
+        has_blocking_alert: { type: boolean }
+
+    CdsSafetyReportResponse:
+      type: object
+      required:
+        - candidate_drug_id
+        - candidate_drug_name
+        - rxnorm_code
+        - has_blocking_alert
+        - highest_severity
+        - drug_interactions
+        - allergy_alerts
+        - weight_dose_check
+        - renal_function
+      properties:
+        candidate_drug_id: { type: string }
+        candidate_drug_name: { type: string }
+        rxnorm_code: { type: string }
+        has_blocking_alert: { type: boolean }
+        highest_severity: { type: string, enum: [critical, major, moderate, minor, clear] }
+        drug_interactions:
+          type: array
+          items: { type: object }
+        allergy_alerts:
+          type: array
+          items: { type: object }
+        renal_alert:
+          type: ["object", "null"]
+        weight_dose_check:
+          type: object
+        renal_function:
+          type: object
+        safe_substitute:
+          oneOf:
+            - $ref: "#/components/schemas/SafeSubstituteModel"
+            - type: "null"
+
+    FhirBundle:
+      type: object
+      required: [resourceType, id, meta, type, timestamp, entry]
+      properties:
+        resourceType:
+          type: string
+          enum: [Bundle]
+        id: { type: string }
+        meta: { type: object }
+        type:
+          type: string
+          enum: [collection, searchset]
+        timestamp:
+          type: string
+          format: date-time
+        total:
+          type: [integer, "null"]
+        entry:
+          type: array
+          items:
+            type: object
+            required: [fullUrl, resource]
+            properties:
+              fullUrl: { type: string, format: uri }
+              resource: { type: object }
+
+    FhirOperationOutcome:
+      type: object
+      required: [resourceType, issue]
+      properties:
+        resourceType:
+          type: string
+          enum: [OperationOutcome]
+        issue:
+          type: array
+          items:
+            type: object
+            required: [severity, code, diagnostics]
+            properties:
+              severity: { type: string }
+              code: { type: string }
+              diagnostics: { type: string }

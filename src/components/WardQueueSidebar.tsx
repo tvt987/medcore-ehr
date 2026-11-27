@@ -2,12 +2,19 @@ import { useMemo, useState } from 'react';
 import type { News2RiskLevel, PatientRecord } from '../engines/types';
 import type { RankedPatient } from '../engines/triageNews2Engine';
 import type { ClinicalCopy } from '../i18n/translations';
-import { AlertTriangleIcon, SearchIcon, ShieldCheckIcon, UsersWardIcon } from './Icons';
+import {
+  AlertTriangleIcon,
+  SearchIcon,
+  ShieldCheckIcon,
+  UserPlusIcon,
+  UsersWardIcon,
+} from './Icons';
 
 interface WardQueueSidebarProps {
   rankedPatients: RankedPatient[];
   selectedPatientId: string;
   onSelectPatient: (patientId: string) => void;
+  onOpenAdmission: () => void;
   copy: ClinicalCopy;
   darkMode: boolean;
 }
@@ -55,6 +62,7 @@ export function WardQueueSidebar({
   rankedPatients,
   selectedPatientId,
   onSelectPatient,
+  onOpenAdmission,
   copy,
   darkMode,
 }: WardQueueSidebarProps) {
@@ -130,9 +138,22 @@ export function WardQueueSidebar({
               {copy.wardQueueTitle}
             </h2>
           </div>
-          <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#0369A1]/10 text-[#0369A1] dark:text-sky-300 shrink-0">
-            {rankedPatients.length}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="font-mono text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#0369A1]/10 text-[#0369A1] dark:text-sky-300">
+              {rankedPatients.length}
+            </span>
+            <button
+              type="button"
+              data-testid="ward-admit-btn"
+              onClick={onOpenAdmission}
+              title={copy.admitPatientBtn}
+              aria-label={copy.admitPatientBtn}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0369A1] text-white text-[10.5px] font-semibold hover:bg-[#0284C7] transition-colors cursor-pointer"
+            >
+              <UserPlusIcon className="w-3 h-3" />
+              <span>+</span>
+            </button>
+          </div>
         </div>
         <p className={`text-[11px] mt-1 ${muted}`}>{copy.sortedByNews2}</p>
 

@@ -24,8 +24,25 @@ export interface VitalSigns {
   systolicBp: number; // mmHg
   diastolicBp: number; // mmHg
   heartRate: number; // beats per minute
+  etco2MmHg?: number; // End-Tidal CO2 capnography peak (mmHg, normal 35-45)
   consciousness: ConsciousnessLevel; // ACVPU
   temperatureC: number; // Celsius
+}
+
+export interface TelemetryAlarmThresholds {
+  hrHighBpm: number;
+  spo2LowPercent: number;
+  etco2HighMmHg: number;
+}
+
+export interface TelemetryAlarmAlert {
+  id: 'hr_high' | 'spo2_low' | 'etco2_high';
+  parameter: 'HR' | 'SpO2' | 'EtCO2';
+  currentValue: number;
+  thresholdValue: number;
+  unit: string;
+  severity: 'critical' | 'warning';
+  message: string;
 }
 
 export interface News2ParameterBreakdown {
@@ -74,7 +91,11 @@ export type DrugClass =
   | 'benzodiazepine'
   | 'ppi'
   | 'sulfonamide'
-  | 'analgesic';
+  | 'analgesic'
+  | 'tetracycline'
+  | 'antianginal'
+  | 'dpp4_inhibitor'
+  | 'loop_diuretic';
 
 export interface AllergyRecord {
   id: string;
@@ -186,6 +207,20 @@ export interface WeightBasedDoseCheck {
   message: string;
 }
 
+export interface SafeSubstituteRecommendation {
+  targetDrugId: string;
+  targetDrugName: string;
+  rxNormCode: string;
+  route: FormularyDrug['route'];
+  singleDoseMg: number;
+  dosesPerDay: number;
+  frequencyLabel: string;
+  triggerType: 'allergy' | 'ddi' | 'renal';
+  rationale: string;
+  verifiedSeverity: CpoeSafetyReport['highestSeverity'];
+  hasBlockingAlert: boolean;
+}
+
 export interface CpoeSafetyReport {
   candidateDrug: FormularyDrug;
   hasBlockingAlert: boolean;
@@ -195,6 +230,7 @@ export interface CpoeSafetyReport {
   renalAlert: RenalDoseAlert | null;
   weightDoseCheck: WeightBasedDoseCheck;
   renalFunction: RenalFunctionAssessment;
+  safeSubstitute?: SafeSubstituteRecommendation | null;
 }
 
 export interface LabPoint {

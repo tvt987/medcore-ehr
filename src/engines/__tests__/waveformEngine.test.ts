@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_ALARM_THRESHOLDS,
   afibBeatDurationFactor,
+  evalCapnogramFromPhase,
+  evaluateTelemetryAlarms,
   generateWaveformWindow,
   resolveCardiacPhase,
+  resolveRespiratoryPhase,
   sampleBiomedicalTelemetry,
+  sampleCapnogramMmHg,
   sampleEcgMillivolts,
   samplePpgAmplitude,
   wrappedPhaseDelta,
 } from '../waveformEngine';
-import type { RhythmPreset } from '../types';
+import type { RhythmPreset, VitalSigns } from '../types';
 
 describe('Biomedical Waveform Engine — Lead-II ECG & SpO2 PPG', () => {
   it('computes shortest periodic phase distance across the 0/1 wrap boundary', () => {
@@ -187,5 +192,143 @@ describe('Biomedical Waveform Engine — Lead-II ECG & SpO2 PPG', () => {
     const a = generateWaveformWindow(12.5, 2, 100, cfg);
     const b = generateWaveformWindow(12.5, 2, 100, cfg);
     expect(a).toEqual(b);
+  });
+});
+
+describe('Capnography (EtCO2 Phase I-IV) & Telemetry Alarm Threshold Engine', () => {
+  it('models authentic 4-phase capnogram: Phase I baseline, Phase II upstroke, Phase III ascending plateau, Phase IV downstroke', () => {
+    const peak = 40;
+    const phaseI = evalCapnogramFromPhase(0.15, peak);
+    const phaseIIMid = evalCapnogramFromPhase(0.39, peak);
+    const phaseIIIStart = evalCapnogramFromPhase(0.46, peak);
+    const phaseIIIMid = evalCapnogramFromPhase(0.64, peak);
+    const phaseIIIEnd = evalCapnogramFromPhase(0.839, peak);
+    const phaseIVMid = evalCapnogramFromPhase(0.88, peak);
+    const phaseIEnd = evalCapnogramFromPhase(0.96, peak);
+
+    expect(phaseI).toBe(0);
+    expect(phaseIIMid).toBeGreaterThan(10);
+    expect(phaseIIMid).toBeLessThan(phaseIIIStart);
+    expect(phaseIIIStart).toBeGreaterThan(peak * 0.85);
+    expect(phaseIIIMid).toBeGreaterThan(phaseIIIStart);
+    expect(phaseIIIEnd).toBeCloseTo(peak, 0);
+    expect(phaseIVMid).toBeLessThan(phaseIIIEnd * 0.7);
+    expect(phaseIVMid).toBeGreaterThan(5);
+    expect(phaseIEnd).toBe(0);
+  });
+
+  it('synchronizes respiratory cycle count accurately with configured Respiratory Rate', () => {
+    const slowResp = resolveRespiratoryPhase(20, 12); // 12 breaths/min -> 4 breaths in 20s
+    const fastResp = resolveRespiratoryPhase(20, 30); // 30 breaths/min -> 10 breaths in 20s
+
+    expect(slowResp.breathIndex).toBe(4);
+    expect(fastResp.breathIndex).toBe(10);
+    expect(fastResp.breathDurationSec).toBeCloseTo(2.0, 5);
+  });
+
+  it('exhibits steeper alveolar Phase III slope in hypercapnic COPD state (EtCO2 >= 46 mmHg)', () => {
+    const normStart = evalCapnogramFromPhase(0.45, 38) / 38;
+    const copdStart = evalCapnogramFromPhase(0.45, 52) / 52;
+    const copdPeak = evalCapnogramFromPhase(0.839, 52);
+
+    expect(copdStart).toBeLessThan(normStart);
+    expect(copdPeak).toBeCloseTo(52, 0);
+  });
+
+  it('maintains strict continuity and bounded EtCO2 [0, 80] across breath wrap boundaries', () => {
+    const cfg = {
+      heartRateBpm: 88,
+      spo2Percent: 95,
+      rhythm: 'normal_sinus' as const,
+      respirationRateBpm: 20, // 3.0s per breath
+      etco2MmHg: 44,
+    };
+    const beforeWrap = sampleCapnogramMmHg(2.999, cfg);
+    const afterWrap = sampleCapnogramMmHg(3.001, cfg);
+    expect(Math.abs(afterWrap - beforeWrap)).toBeLessThan(0.1);
+
+    const samples = generateWaveformWindow(0, 6, 100, cfg);
+    for (const s of samples) {
+      expect(Number.isFinite(s.etco2MmHg)).toBe(true);
+      expect(s.etco2MmHg).toBeGreaterThanOrEqual(0);
+      expect(s.etco2MmHg).toBeLessThanOrEqual(80);
+    }
+  });
+
+  it('clamps extreme respiration rate and EtCO2 inputs safely without NaN', () => {
+    const low = sampleCapnogramMmHg(1.5, {
+      heartRateBpm: 72,
+      spo2Percent: 98,
+      rhythm: 'normal_sinus',
+      respirationRateBpm: 1,
+      etco2MmHg: -10,
+    });
+    const high = sampleCapnogramMmHg(1.5, {
+      heartRateBpm: 72,
+      spo2Percent: 98,
+      rhythm: 'normal_sinus',
+      respirationRateBpm: 300,
+      etco2MmHg: 250,
+    });
+    expect(Number.isFinite(low)).toBe(true);
+    expect(low).toBeGreaterThanOrEqual(0);
+    expect(Number.isFinite(high)).toBe(true);
+    expect(high).toBeLessThanOrEqual(80);
+  });
+
+  it('returns zero alarms when HR, SpO2, and EtCO2 remain within configured bedside thresholds', () => {
+    const stableVitals: VitalSigns = {
+      respirationRate: 14,
+      spo2: 98,
+      spo2Scale: 1,
+      supplementalO2: false,
+      systolicBp: 120,
+      diastolicBp: 76,
+      heartRate: 74,
+      etco2MmHg: 38,
+      consciousness: 'A',
+      temperatureC: 36.8,
+    };
+    expect(evaluateTelemetryAlarms(stableVitals, DEFAULT_ALARM_THRESHOLDS)).toEqual([]);
+  });
+
+  it('triggers simultaneous HR High, SpO2 Low, and EtCO2 High telemetry alarms with accurate severity', () => {
+    const criticalVitals: VitalSigns = {
+      respirationRate: 28,
+      spo2: 88, // 4 below 92 -> critical
+      spo2Scale: 1,
+      supplementalO2: true,
+      systolicBp: 90,
+      diastolicBp: 58,
+      heartRate: 142, // 22 above 120 -> critical
+      etco2MmHg: 52, // 7 above 45 -> critical
+      consciousness: 'C',
+      temperatureC: 38.6,
+    };
+    const alerts = evaluateTelemetryAlarms(criticalVitals, DEFAULT_ALARM_THRESHOLDS);
+    expect(alerts).toHaveLength(3);
+    expect(alerts.map((a) => a.id)).toEqual(['hr_high', 'spo2_low', 'etco2_high']);
+    expect(alerts.every((a) => a.severity === 'critical')).toBe(true);
+  });
+
+  it('responds dynamically when clinician adjusts alarm threshold knobs tighter or looser', () => {
+    const borderlineVitals: VitalSigns = {
+      respirationRate: 18,
+      spo2: 94,
+      spo2Scale: 1,
+      supplementalO2: false,
+      systolicBp: 122,
+      diastolicBp: 78,
+      heartRate: 112,
+      etco2MmHg: 43,
+      consciousness: 'A',
+      temperatureC: 37.0,
+    };
+    expect(evaluateTelemetryAlarms(borderlineVitals, DEFAULT_ALARM_THRESHOLDS)).toHaveLength(0);
+
+    const tightThresholds = { hrHighBpm: 105, spo2LowPercent: 95, etco2HighMmHg: 42 };
+    const triggered = evaluateTelemetryAlarms(borderlineVitals, tightThresholds);
+    expect(triggered).toHaveLength(3);
+    expect(triggered.every((a) => a.severity === 'warning')).toBe(true);
   });
 });

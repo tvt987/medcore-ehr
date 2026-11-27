@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import type {
   ActiveMedicationOrder,
   News2Assessment,
   PatientRecord,
   RenalFunctionAssessment,
+  SafeSubstituteRecommendation,
 } from '../engines/types';
 import {
   CLINICAL_FORMULARY,
@@ -11,23 +12,22 @@ import {
   evaluateCpoeOrder,
   getFormularyDrug,
 } from '../engines/drugInteractionEngine';
-import {
-  buildFhirR4Bundle,
-  validateFhirR4Bundle,
-} from '../engines/fhirExportEngine';
 import type { ClinicalCopy } from '../i18n/translations';
 import {
   AlertTriangleIcon,
   CheckIcon,
   CodeBracketIcon,
-  CopyIcon,
-  DownloadIcon,
   PillIcon,
   PlusIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
+  SwapIcon,
   XIcon,
 } from './Icons';
+
+const FhirInspector = lazy(() => import('./FhirInspector'));
+
+export type RightPanelTab = 'cpoe' | 'fhir';
 
 interface CpoeAndFhirPanelProps {
   patient: PatientRecord;
@@ -35,24 +35,17 @@ interface CpoeAndFhirPanelProps {
   renal: RenalFunctionAssessment;
   onAddMedication: (order: ActiveMedicationOrder) => void;
   onRemoveMedication: (orderId: string) => void;
+  activeTab: RightPanelTab;
+  onTabChange: (tab: RightPanelTab) => void;
   copy: ClinicalCopy;
   darkMode: boolean;
 }
 
-type RightTab = 'cpoe' | 'fhir';
-type FhirFilter =
-  | 'all'
-  | 'Patient'
-  | 'Observation'
-  | 'AllergyIntolerance'
-  | 'MedicationRequest'
-  | 'Encounter';
-
-function getPatientQuickTriggers(patientId: string): Array<{
+function getPatientQuickTriggers(patient: PatientRecord): Array<{
   drugId: string;
   tag: string;
 }> {
-  switch (patientId) {
+  switch (patient.id) {
     case 'pat-elena-vance':
       return [
         { drugId: 'sildenafil', tag: 'DDI: Nitroglycerin' },
@@ -77,55 +70,28 @@ function getPatientQuickTriggers(patientId: string): Array<{
         { drugId: 'clopidogrel', tag: 'DDI: Omeprazole' },
         { drugId: 'acetaminophen', tag: 'Safe Option' },
       ];
-    default:
-      return [
-        { drugId: 'acetaminophen', tag: 'Safe Option' },
-        { drugId: 'omeprazole', tag: 'Minor DDI' },
-        { drugId: 'amoxicillin', tag: 'Weight Check' },
-      ];
-  }
-}
-
-/**
- * Safe zero-HTML-injection JSON syntax highlighter using pure React JSX spans.
- */
-function SafeJsonHighlighter({ jsonText }: { jsonText: string }) {
-  const lines = useMemo(() => jsonText.split('\n'), [jsonText]);
-
-  const renderLine = (line: string, idx: number) => {
-    // Match optional key + colon + value safely
-    const keyMatch = /^(\s*)("[^"]+")(:\s*)(.*)$/.exec(line);
-    if (keyMatch) {
-      const [, indent, keyToken, colon, rest] = keyMatch;
-      const cleanVal = rest.replace(/,\s*$/, '');
-      const hasComma = rest.endsWith(',');
-      let valClass = 'text-slate-200';
-      if (cleanVal.startsWith('"')) valClass = 'text-emerald-300';
-      else if (/^-?\d/.test(cleanVal)) valClass = 'text-amber-300';
-      else if (cleanVal === 'true' || cleanVal === 'false' || cleanVal === 'null')
-        valClass = 'text-rose-300';
-
-      return (
-        <div key={idx} className="leading-5 whitespace-pre">
-          <span>{indent}</span>
-          <span className="text-sky-300">{keyToken}</span>
-          <span className="text-slate-400">{colon}</span>
-          <span className={valClass}>{cleanVal}</span>
-          {hasComma && <span className="text-slate-400">,</span>}
-        </div>
-      );
+    default: {
+      // Dynamic smart triggers for newly admitted custom patients
+      const triggers: Array<{ drugId: string; tag: string }> = [];
+      if (patient.allergies.some((a) => a.allergenClass === 'penicillin')) {
+        triggers.push({ drugId: 'amoxicillin', tag: 'Allergy: Penicillin' });
+      }
+      if (patient.allergies.some((a) => a.allergenClass === 'nsaid')) {
+        triggers.push({ drugId: 'aspirin', tag: 'Allergy: NSAID' });
+      }
+      if (patient.allergies.some((a) => a.allergenClass === 'sulfa')) {
+        triggers.push({ drugId: 'tmp_smx', tag: 'Allergy: Sulfa' });
+      }
+      triggers.push({ drugId: 'acetaminophen', tag: 'Safe Option' });
+      if (triggers.length < 3) {
+        triggers.push({ drugId: 'metformin', tag: 'Renal Check' });
+      }
+      if (triggers.length < 3) {
+        triggers.push({ drugId: 'azithromycin', tag: 'Non-Beta-Lactam' });
+      }
+      return triggers.slice(0, 3);
     }
-
-    return (
-      <div key={idx} className="leading-5 whitespace-pre text-slate-300">
-        {line}
-      </div>
-    );
-  };
-
-  return (
-    <code className="block font-mono text-[11px]">{lines.map(renderLine)}</code>
-  );
+  }
 }
 
 export function CpoeAndFhirPanel({
@@ -134,10 +100,11 @@ export function CpoeAndFhirPanel({
   renal,
   onAddMedication,
   onRemoveMedication,
+  activeTab,
+  onTabChange,
   copy,
   darkMode,
 }: CpoeAndFhirPanelProps) {
-  const [activeTab, setActiveTab] = useState<RightTab>('cpoe');
   const [selectedDrugId, setSelectedDrugId] = useState<string>('acetaminophen');
   const [doseMg, setDoseMg] = useState<number>(650);
   const [dosesPerDay, setDosesPerDay] = useState<number>(4);
@@ -145,9 +112,6 @@ export function CpoeAndFhirPanel({
   const [showHardStopModal, setShowHardStopModal] = useState(false);
   const [overrideReason, setOverrideReason] = useState('');
   const [signedToast, setSignedToast] = useState<string | null>(null);
-
-  const [fhirFilter, setFhirFilter] = useState<FhirFilter>('all');
-  const [copiedFhir, setCopiedFhir] = useState(false);
 
   // Sync default composer values when drug changes
   const selectDrugFromFormulary = (drugId: string) => {
@@ -165,7 +129,7 @@ export function CpoeAndFhirPanel({
     setSignedToast(null);
   }, [patient.id]);
 
-  // Live CPOE Safety Evaluation
+  // Live CPOE Safety Evaluation (includes verified safeSubstitute recommendation)
   const safetyReport = useMemo(
     () => evaluateCpoeOrder(patient, selectedDrugId, doseMg, dosesPerDay),
     [patient, selectedDrugId, doseMg, dosesPerDay]
@@ -177,34 +141,17 @@ export function CpoeAndFhirPanel({
     [patient.medications]
   );
 
-  // Live HL7 FHIR R4 Bundle
-  const fhirBundle = useMemo(
-    () =>
-      buildFhirR4Bundle(patient, {
-        news2,
-        renal,
-        timestampIso: patient.soapNote.updatedAt,
-      }),
-    [patient, news2, renal]
-  );
-
-  const fhirValidation = useMemo(
-    () => validateFhirR4Bundle(fhirBundle),
-    [fhirBundle]
-  );
-
-  const filteredFhirJson = useMemo(() => {
-    if (fhirFilter === 'all') {
-      return JSON.stringify(fhirBundle, null, 2);
-    }
-    const subset = {
-      ...fhirBundle,
-      entry: fhirBundle.entry.filter(
-        (e) => e.resource.resourceType === fhirFilter
-      ),
-    };
-    return JSON.stringify(subset, null, 2);
-  }, [fhirBundle, fhirFilter]);
+  const applySafeSubstitute = (sub: SafeSubstituteRecommendation) => {
+    setSelectedDrugId(sub.targetDrugId);
+    setDoseMg(sub.singleDoseMg);
+    setDosesPerDay(sub.dosesPerDay);
+    setShowHardStopModal(false);
+    setOverrideReason('');
+    setSignedToast(
+      `${sub.targetDrugName} ${sub.singleDoseMg} mg ${sub.route} (RxNorm ${sub.rxNormCode}) — ${copy.autoSubstituteToast}`
+    );
+    window.setTimeout(() => setSignedToast(null), 5000);
+  };
 
   const commitOrder = (overrideNote?: string) => {
     const drug = safetyReport.candidateDrug;
@@ -237,43 +184,12 @@ export function CpoeAndFhirPanel({
     commitOrder();
   };
 
-  const handleCopyFhir = async () => {
-    try {
-      await navigator.clipboard.writeText(filteredFhirJson);
-    } catch {
-      // Safe non-throwing fallback for headless/non-HTTPS environments
-      const textarea = document.createElement('textarea');
-      textarea.value = filteredFhirJson;
-      textarea.style.position = 'fixed';
-      textarea.style.opacity = '0';
-      document.body.appendChild(textarea);
-      textarea.select();
-      document.execCommand('copy');
-      document.body.removeChild(textarea);
-    }
-    setCopiedFhir(true);
-    window.setTimeout(() => setCopiedFhir(false), 2200);
-  };
-
-  const handleDownloadFhir = () => {
-    const blob = new Blob([JSON.stringify(fhirBundle, null, 2)], {
-      type: 'application/fhir+json;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${patient.mrn.toLowerCase()}-hl7-r4-bundle.fhir.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
   const surface = darkMode
     ? 'bg-[#111B2E] border-slate-800 text-slate-100'
     : 'bg-white border-slate-200 text-[#0F172A]';
   const muted = darkMode ? 'text-slate-400' : 'text-slate-500';
-  const quickTriggers = getPatientQuickTriggers(patient.id);
+  const quickTriggers = getPatientQuickTriggers(patient);
+  const safeSub = safetyReport.safeSubstitute ?? null;
 
   return (
     <aside
@@ -289,7 +205,7 @@ export function CpoeAndFhirPanel({
         <button
           type="button"
           data-testid="tab-cpoe-safety"
-          onClick={() => setActiveTab('cpoe')}
+          onClick={() => onTabChange('cpoe')}
           className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
             activeTab === 'cpoe'
               ? 'bg-[#0369A1] text-white shadow-xs'
@@ -305,7 +221,7 @@ export function CpoeAndFhirPanel({
         <button
           type="button"
           data-testid="tab-fhir-inspector"
-          onClick={() => setActiveTab('fhir')}
+          onClick={() => onTabChange('fhir')}
           className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
             activeTab === 'fhir'
               ? 'bg-[#0369A1] text-white shadow-xs'
@@ -325,6 +241,7 @@ export function CpoeAndFhirPanel({
           {signedToast && (
             <div
               role="status"
+              data-testid="cpoe-status-toast"
               className="rounded-lg border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/70 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 px-3 py-2 text-xs font-medium flex items-center gap-2"
             >
               <CheckIcon className="w-4 h-4 shrink-0 text-[#059669]" />
@@ -623,6 +540,29 @@ export function CpoeAndFhirPanel({
                   <div>{safetyReport.renalAlert.guidance}</div>
                 </div>
               )}
+
+              {/* Inline 1-Click Smart Auto-Substitute Action */}
+              {safeSub && (
+                <div className="mt-2.5 pt-2 border-t border-current/20 flex items-center justify-between gap-2">
+                  <div className="text-[11px] min-w-0">
+                    <span className="font-bold">
+                      {safeSub.targetDrugName} {safeSub.singleDoseMg} mg {safeSub.route}
+                    </span>{' '}
+                    <span className="font-mono text-[10px] opacity-80">
+                      (RxNorm {safeSub.rxNormCode})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="cpoe-inline-substitute-btn"
+                    onClick={() => applySafeSubstitute(safeSub)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#059669] hover:bg-[#047857] text-white text-[11px] font-semibold shrink-0 cursor-pointer transition-colors"
+                  >
+                    <SwapIcon className="w-3 h-3" />
+                    {copy.switchToSafeAlternative}
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Sign & Place Order Button */}
@@ -646,105 +586,22 @@ export function CpoeAndFhirPanel({
           </div>
         </div>
       ) : (
-        /* TAB 2: HL7 FHIR R4 BUNDLE INSPECTOR */
-        <div className="p-3.5 flex flex-col gap-3 flex-1 min-h-0">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider">
-                {copy.fhirInspectorTitle}
-              </h3>
-              <div className="flex items-center gap-1.5 mt-1">
-                <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-[#059669] dark:text-emerald-300">
-                  <CheckIcon className="w-3 h-3" />
-                  {fhirValidation.valid ? copy.fhirValidLabel : 'Invalid'}
-                </span>
-                <span className={`font-mono text-[10px] ${muted}`}>
-                  {fhirBundle.entry.length} resources • LOINC / RxNorm / SNOMED
-                </span>
-              </div>
+        /* TAB 2: LAZY-LOADED HL7 FHIR R4 BUNDLE INSPECTOR */
+        <Suspense
+          fallback={
+            <div className="p-6 text-center font-mono text-xs text-slate-500 dark:text-slate-400">
+              Loading HL7 FHIR R4 Bundle Inspector...
             </div>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="copy-fhir-btn"
-                onClick={handleCopyFhir}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-                  copiedFhir
-                    ? 'bg-[#059669] border-[#059669] text-white'
-                    : darkMode
-                      ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                }`}
-              >
-                {copiedFhir ? (
-                  <>
-                    <CheckIcon className="w-3.5 h-3.5" />
-                    {copy.fhirCopied}
-                  </>
-                ) : (
-                  <>
-                    <CopyIcon className="w-3.5 h-3.5" />
-                    {copy.fhirCopy}
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                data-testid="download-fhir-btn"
-                onClick={handleDownloadFhir}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#0369A1] text-white text-xs font-semibold hover:bg-[#0284C7] cursor-pointer"
-              >
-                <DownloadIcon className="w-3.5 h-3.5" />
-                {copy.fhirDownload}
-              </button>
-            </div>
-          </div>
-
-          {/* Resource Filter Pills */}
-          <div className="flex flex-wrap gap-1">
-            {(
-              [
-                ['all', copy.fhirAll],
-                ['Patient', 'Patient'],
-                ['Observation', 'Observation'],
-                ['MedicationRequest', 'MedicationRequest'],
-                ['AllergyIntolerance', 'AllergyIntolerance'],
-                ['Encounter', 'Encounter'],
-              ] as const
-            ).map(([key, label]) => {
-              const active = fhirFilter === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setFhirFilter(key)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#0369A1] border-[#0369A1] text-white'
-                      : darkMode
-                        ? 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
-                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
-                  }`}
-                >
-                  {label}
-                  {key !== 'all' && fhirValidation.resourceCounts[key]
-                    ? ` (${fhirValidation.resourceCounts[key]})`
-                    : ''}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Read-only FHIR JSON Viewer */}
-          <div
-            data-testid="fhir-json-viewer"
-            className="rounded-lg bg-[#060E18] border border-slate-800 p-3 overflow-auto clinical-scroll flex-1 max-h-[540px]"
-          >
-            <SafeJsonHighlighter jsonText={filteredFhirJson} />
-          </div>
-        </div>
+          }
+        >
+          <FhirInspector
+            patient={patient}
+            news2={news2}
+            renal={renal}
+            copy={copy}
+            darkMode={darkMode}
+          />
+        </Suspense>
       )}
 
       {/* CDS HARD-STOP SAFETY INTERCEPTION MODAL */}
@@ -829,6 +686,48 @@ export function CpoeAndFhirPanel({
                     RENAL CONTRAINDICATION: CrCl {safetyReport.renalAlert.patientCrCl} mL/min
                   </div>
                   <div>{safetyReport.renalAlert.guidance}</div>
+                </div>
+              )}
+
+              {/* 1-Click Verified Smart Clinical Auto-Substitute Recommendation Card */}
+              {safeSub && (
+                <div
+                  data-testid="cds-auto-substitute-card"
+                  className={`p-3 rounded-lg border space-y-2 ${
+                    darkMode
+                      ? 'bg-emerald-950/60 border-emerald-700 text-emerald-100'
+                      : 'bg-[#ECFDF5] border-[#6EE7B7] text-[#065F46]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-bold uppercase text-[10.5px] tracking-wide">
+                      <ShieldCheckIcon className="w-4 h-4 text-[#059669]" />
+                      {copy.autoSubstituteCardTitle}
+                    </span>
+                    <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#059669]/15 text-[#047857] dark:text-emerald-300">
+                      RxNorm {safeSub.rxNormCode}
+                    </span>
+                  </div>
+                  <div className="font-mono text-xs font-bold">
+                    {safeSub.targetDrugName} {safeSub.singleDoseMg} mg {safeSub.route} •{' '}
+                    {safeSub.frequencyLabel}
+                  </div>
+                  <p className="text-[11px] leading-relaxed">{safeSub.rationale}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold">
+                      <CheckIcon className="w-3.5 h-3.5 text-[#059669]" />
+                      {copy.autoSubstituteVerified} ({safeSub.verifiedSeverity.toUpperCase()})
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="cds-auto-substitute-btn"
+                      onClick={() => applySafeSubstitute(safeSub)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold cursor-pointer transition-colors"
+                    >
+                      <SwapIcon className="w-3.5 h-3.5" />
+                      {copy.switchToSafeAlternative}: {safeSub.targetDrugName}
+                    </button>
+                  </div>
                 </div>
               )}
 

@@ -1,18 +1,34 @@
-import type { RhythmPreset } from './types';
+import type {
+  RhythmPreset,
+  TelemetryAlarmAlert,
+  TelemetryAlarmThresholds,
+  VitalSigns,
+} from './types';
 
 export interface WaveformConfig {
   heartRateBpm: number;
   spo2Percent: number;
   rhythm: RhythmPreset;
+  respirationRateBpm?: number;
+  etco2MmHg?: number;
 }
 
 export interface BiomedicalSample {
   timeSec: number;
   ecgMv: number; // Lead-II amplitude in millivolts (-0.5 to +1.8 mV)
   ppgNorm: number; // Photoplethysmograph normalized (0.0 to 1.0)
+  etco2MmHg: number; // Capnography End-Tidal CO2 waveform (0 to 80 mmHg)
   beatIndex: number;
   phase: number; // 0..1 within current cardiac cycle
+  breathIndex: number;
+  respPhase: number; // 0..1 within current respiratory cycle
 }
+
+export const DEFAULT_ALARM_THRESHOLDS: TelemetryAlarmThresholds = {
+  hrHighBpm: 120,
+  spo2LowPercent: 92,
+  etco2HighMmHg: 45,
+};
 
 interface GaussianComponent {
   amplitude: number;
@@ -248,6 +264,131 @@ export function samplePpgAmplitude(
   return evalPpgFromPhase(phase, beatIndex, config.spo2Percent, config.rhythm);
 }
 
+function smoothstep01(u: number): number {
+  const clamped = Math.max(0, Math.min(1, u));
+  return clamped * clamped * (3 - 2 * clamped);
+}
+
+/**
+ * Resolves breath index and normalized respiratory cycle phase [0, 1) synchronized to Respiration Rate.
+ */
+export function resolveRespiratoryPhase(
+  timeSec: number,
+  respirationRateBpm = 16
+): { breathIndex: number; respPhase: number; breathDurationSec: number } {
+  const safeRr = Math.max(4, Math.min(60, Number.isFinite(respirationRateBpm) ? respirationRateBpm : 16));
+  const breathDurationSec = 60 / safeRr;
+  const safeTime = Math.max(0, Number.isFinite(timeSec) ? timeSec : 0);
+  const cycles = safeTime / breathDurationSec;
+  const breathIndex = Math.floor(cycles);
+  const respPhase = cycles - breathIndex;
+  return { breathIndex, respPhase, breathDurationSec };
+}
+
+/**
+ * Evaluates authentic 4-phase Capnogram (EtCO2 mmHg):
+ * - Phase I  [0.00, 0.34): Inspiratory baseline (0 mmHg dead space washout)
+ * - Phase II [0.34, 0.44): Rapid expiratory upstroke (anatomical dead space -> alveolar mixing)
+ * - Phase III[0.44, 0.84): Ascending alveolar plateau peaking at true EtCO2 (beta angle at 0.84)
+ * - Phase IV [0.84, 0.92): Rapid inspiratory downstroke back to 0 mmHg baseline
+ * - Baseline [0.92, 1.00): Zero baseline guaranteeing exact continuity across cycle wrap
+ */
+export function evalCapnogramFromPhase(
+  respPhase: number,
+  etco2PeakMmHg = 38
+): number {
+  const peak = Math.max(10, Math.min(80, Number.isFinite(etco2PeakMmHg) ? etco2PeakMmHg : 38));
+  const p = ((respPhase % 1) + 1) % 1;
+
+  // Hypercapnic / obstructive lung states exhibit a steeper alveolar slope ("shark-fin" tendency)
+  const plateauStartRatio = peak >= 46 ? 0.8 : 0.89;
+  const plateauStart = peak * plateauStartRatio;
+
+  if (p < 0.34 || p >= 0.92) {
+    return 0;
+  }
+  if (p < 0.44) {
+    // Phase II: expiratory upstroke
+    const u = (p - 0.34) / 0.1;
+    return plateauStart * smoothstep01(u);
+  }
+  if (p < 0.84) {
+    // Phase III: alveolar plateau ascending gently to true End-Tidal CO2
+    const u = (p - 0.44) / 0.4;
+    const gentleRise = 0.85 * u + 0.15 * Math.sqrt(u);
+    return plateauStart + (peak - plateauStart) * gentleRise;
+  }
+  // Phase IV: steep inspiratory downstroke
+  const u = (p - 0.84) / 0.08;
+  return peak * (1 - smoothstep01(u));
+}
+
+/**
+ * Samples real-time Capnography (EtCO2 in mmHg) at timestamp tSeconds synchronized to Respiratory Rate.
+ */
+export function sampleCapnogramMmHg(
+  timeSec: number,
+  config: WaveformConfig
+): number {
+  const { respPhase } = resolveRespiratoryPhase(
+    timeSec,
+    config.respirationRateBpm ?? 16
+  );
+  return evalCapnogramFromPhase(respPhase, config.etco2MmHg ?? 38);
+}
+
+/**
+ * Evaluates bedside clinical telemetry alarm thresholds (HR High, SpO2 Low, EtCO2 High).
+ */
+export function evaluateTelemetryAlarms(
+  vitals: VitalSigns,
+  thresholds: TelemetryAlarmThresholds = DEFAULT_ALARM_THRESHOLDS
+): TelemetryAlarmAlert[] {
+  const alerts: TelemetryAlarmAlert[] = [];
+  const etco2 = vitals.etco2MmHg ?? 38;
+
+  if (vitals.heartRate > thresholds.hrHighBpm) {
+    const excess = vitals.heartRate - thresholds.hrHighBpm;
+    alerts.push({
+      id: 'hr_high',
+      parameter: 'HR',
+      currentValue: vitals.heartRate,
+      thresholdValue: thresholds.hrHighBpm,
+      unit: 'bpm',
+      severity: excess >= 15 ? 'critical' : 'warning',
+      message: `HR HIGH: ${vitals.heartRate} bpm > limit ${thresholds.hrHighBpm} bpm`,
+    });
+  }
+
+  if (vitals.spo2 < thresholds.spo2LowPercent) {
+    const deficit = thresholds.spo2LowPercent - vitals.spo2;
+    alerts.push({
+      id: 'spo2_low',
+      parameter: 'SpO2',
+      currentValue: vitals.spo2,
+      thresholdValue: thresholds.spo2LowPercent,
+      unit: '%',
+      severity: deficit >= 3 ? 'critical' : 'warning',
+      message: `SpO2 LOW: ${vitals.spo2}% < limit ${thresholds.spo2LowPercent}%`,
+    });
+  }
+
+  if (etco2 > thresholds.etco2HighMmHg) {
+    const excess = etco2 - thresholds.etco2HighMmHg;
+    alerts.push({
+      id: 'etco2_high',
+      parameter: 'EtCO2',
+      currentValue: etco2,
+      thresholdValue: thresholds.etco2HighMmHg,
+      unit: 'mmHg',
+      severity: excess >= 5 ? 'critical' : 'warning',
+      message: `EtCO2 HIGH (Hypercapnia): ${etco2} mmHg > limit ${thresholds.etco2HighMmHg} mmHg`,
+    });
+  }
+
+  return alerts;
+}
+
 export function sampleBiomedicalTelemetry(
   timeSec: number,
   config: WaveformConfig
@@ -256,6 +397,10 @@ export function sampleBiomedicalTelemetry(
     timeSec,
     config.heartRateBpm,
     config.rhythm
+  );
+  const { breathIndex, respPhase } = resolveRespiratoryPhase(
+    timeSec,
+    config.respirationRateBpm ?? 16
   );
   return {
     timeSec,
@@ -266,8 +411,11 @@ export function sampleBiomedicalTelemetry(
       config.spo2Percent,
       config.rhythm
     ),
+    etco2MmHg: evalCapnogramFromPhase(respPhase, config.etco2MmHg ?? 38),
     beatIndex,
     phase,
+    breathIndex,
+    respPhase,
   };
 }
 

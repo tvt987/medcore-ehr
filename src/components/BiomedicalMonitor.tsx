@@ -1,15 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ConsciousnessLevel,
   News2Assessment,
   PatientRecord,
   RhythmPreset,
+  TelemetryAlarmThresholds,
   VitalSigns,
 } from '../engines/types';
-import { sampleBiomedicalTelemetry } from '../engines/waveformEngine';
+import {
+  DEFAULT_ALARM_THRESHOLDS,
+  evaluateTelemetryAlarms,
+  sampleBiomedicalTelemetry,
+} from '../engines/waveformEngine';
 import type { ClinicalCopy } from '../i18n/translations';
 import {
   AlertTriangleIcon,
+  BellAlertIcon,
   HeartPulseIcon,
   PauseIcon,
   PlayIcon,
@@ -27,8 +33,9 @@ interface BiomedicalMonitorProps {
   darkMode: boolean;
 }
 
-const SWEEP_SECONDS = 5.0; // Authentic clinical 25 mm/s multi-beat telemetry strip
+const SWEEP_SECONDS = 6.0; // Authentic clinical telemetry sweep showing >= 1 full respiratory capnography cycle
 const ERASE_GAP_PX = 24;
+const CAPNO_SCALE_MAX_MMHG = 65;
 
 export function BiomedicalMonitor({
   patient,
@@ -44,12 +51,36 @@ export function BiomedicalMonitor({
 
   const [isPaused, setIsPaused] = useState(false);
   const [showSimulator, setShowSimulator] = useState(false);
+  const [alarmThresholds, setAlarmThresholds] = useState<TelemetryAlarmThresholds>(
+    DEFAULT_ALARM_THRESHOLDS
+  );
+  const [silencedSignature, setSilencedSignature] = useState<string | null>(null);
+
+  const currentEtco2 = patient.vitals.etco2MmHg ?? 38;
+
+  const activeAlarms = useMemo(
+    () => evaluateTelemetryAlarms(patient.vitals, alarmThresholds),
+    [patient.vitals, alarmThresholds]
+  );
+
+  const alarmSignature = useMemo(
+    () =>
+      activeAlarms
+        .map((a) => `${a.id}:${a.currentValue}:${a.thresholdValue}`)
+        .join('|'),
+    [activeAlarms]
+  );
+
+  const isSilenced =
+    activeAlarms.length > 0 && silencedSignature === alarmSignature;
 
   // Store latest live telemetry params in a ref so the 60fps loop updates instantaneously without tearing down canvas
   const configRef = useRef({
     heartRateBpm: patient.vitals.heartRate,
     spo2Percent: patient.vitals.spo2,
     rhythm: patient.rhythmPreset,
+    respirationRateBpm: patient.vitals.respirationRate,
+    etco2MmHg: currentEtco2,
     isPaused,
   });
 
@@ -58,17 +89,27 @@ export function BiomedicalMonitor({
       heartRateBpm: patient.vitals.heartRate,
       spo2Percent: patient.vitals.spo2,
       rhythm: patient.rhythmPreset,
+      respirationRateBpm: patient.vitals.respirationRate,
+      etco2MmHg: currentEtco2,
       isPaused,
     };
-  }, [patient.vitals.heartRate, patient.vitals.spo2, patient.rhythmPreset, isPaused]);
+  }, [
+    patient.vitals.heartRate,
+    patient.vitals.spo2,
+    patient.vitals.respirationRate,
+    currentEtco2,
+    patient.rhythmPreset,
+    isPaused,
+  ]);
 
-  // Persistent oscilloscope sweep buffers
+  // Persistent 3-channel oscilloscope sweep buffers
   const ecgBufferRef = useRef<Float32Array>(new Float32Array(0));
   const ppgBufferRef = useRef<Float32Array>(new Float32Array(0));
+  const etco2BufferRef = useRef<Float32Array>(new Float32Array(0));
   const simTimeRef = useRef<number>(0);
   const sweepColRef = useRef<number>(0);
 
-  // Reset waveform phase cleanly when switching patients so the new rhythm/BPM paints immediately
+  // Reset waveform phase cleanly when switching patients or rhythm presets so new morphology paints immediately
   useEffect(() => {
     const bufLen = ecgBufferRef.current.length;
     if (bufLen > 0) {
@@ -76,13 +117,15 @@ export function BiomedicalMonitor({
         heartRateBpm: patient.vitals.heartRate,
         spo2Percent: patient.vitals.spo2,
         rhythm: patient.rhythmPreset,
+        respirationRateBpm: patient.vitals.respirationRate,
+        etco2MmHg: currentEtco2,
       };
-      // Pre-fill trace left-to-right so there is never an empty blank canvas on patient switch
       for (let x = 0; x < bufLen; x++) {
         const t = (x / bufLen) * SWEEP_SECONDS;
         const sample = sampleBiomedicalTelemetry(t, cfg);
         ecgBufferRef.current[x] = sample.ecgMv;
         ppgBufferRef.current[x] = sample.ppgNorm;
+        etco2BufferRef.current[x] = sample.etco2MmHg;
       }
       simTimeRef.current = SWEEP_SECONDS;
       sweepColRef.current = bufLen - 1;
@@ -98,20 +141,23 @@ export function BiomedicalMonitor({
     if (!ctx) return;
 
     let cssWidth = Math.max(280, Math.floor(container.clientWidth));
-    const cssHeight = 204;
+    const cssHeight = 276;
 
     const initBuffers = (w: number) => {
       const ecg = new Float32Array(w);
       const ppg = new Float32Array(w);
+      const etco2 = new Float32Array(w);
       const cfg = configRef.current;
       for (let x = 0; x < w; x++) {
         const t = (x / w) * SWEEP_SECONDS;
         const s = sampleBiomedicalTelemetry(t, cfg);
         ecg[x] = s.ecgMv;
         ppg[x] = s.ppgNorm;
+        etco2[x] = s.etco2MmHg;
       }
       ecgBufferRef.current = ecg;
       ppgBufferRef.current = ppg;
+      etco2BufferRef.current = etco2;
       simTimeRef.current = SWEEP_SECONDS;
       sweepColRef.current = Math.floor(w * 0.72);
     };
@@ -138,12 +184,15 @@ export function BiomedicalMonitor({
     let rafId = 0;
     let lastFrameMs = performance.now();
 
+    const divider1Y = Math.round(cssHeight * 0.37) + 0.5;
+    const divider2Y = Math.round(cssHeight * 0.68) + 0.5;
+
     const drawGrid = (w: number, h: number) => {
       ctx.fillStyle = '#060E18';
       ctx.fillRect(0, 0, w, h);
 
       // Fine 1mm clinical grid
-      ctx.strokeStyle = 'rgba(14, 165, 233, 0.08)';
+      ctx.strokeStyle = 'rgba(14, 165, 233, 0.075)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       const minor = 12;
@@ -158,7 +207,7 @@ export function BiomedicalMonitor({
       ctx.stroke();
 
       // Major 5mm calibration grid
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.13)';
       ctx.beginPath();
       const major = minor * 5;
       for (let x = 0; x < w; x += major) {
@@ -171,12 +220,13 @@ export function BiomedicalMonitor({
       }
       ctx.stroke();
 
-      // Channel divider
-      const dividerY = Math.round(h * 0.58) + 0.5;
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+      // Channel dividers (ECG / SpO2 / EtCO2)
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
       ctx.beginPath();
-      ctx.moveTo(0, dividerY);
-      ctx.lineTo(w, dividerY);
+      ctx.moveTo(0, divider1Y);
+      ctx.lineTo(w, divider1Y);
+      ctx.moveTo(0, divider2Y);
+      ctx.lineTo(w, divider2Y);
       ctx.stroke();
     };
 
@@ -201,6 +251,7 @@ export function BiomedicalMonitor({
             const sample = sampleBiomedicalTelemetry(simTimeRef.current, cfg);
             ecgBufferRef.current[colIdx] = sample.ecgMv;
             ppgBufferRef.current[colIdx] = sample.ppgNorm;
+            etco2BufferRef.current[colIdx] = sample.etco2MmHg;
           }
           sweepColRef.current = nextColFloat % w;
         }
@@ -212,11 +263,16 @@ export function BiomedicalMonitor({
         const headCol = Math.floor(sweepColRef.current);
         const ecgColor = cfg.rhythm === 'st_elevation' ? '#FB7185' : '#10B981';
         const ppgColor = '#38BDF8';
+        const capnoColor = '#FBBF24';
 
-        const ecgBaselineY = cssHeight * 0.42;
-        const ecgScaleY = cssHeight * 0.25;
-        const ppgBottomY = cssHeight * 0.91;
-        const ppgHeight = cssHeight * 0.26;
+        const ecgBaselineY = cssHeight * 0.27;
+        const ecgScaleY = cssHeight * 0.16;
+
+        const ppgBottomY = cssHeight * 0.635;
+        const ppgHeight = cssHeight * 0.185;
+
+        const capnoBottomY = cssHeight * 0.945;
+        const capnoHeight = cssHeight * 0.195;
 
         const isInEraseGap = (x: number) => {
           const distAhead = (x - headCol + w) % w;
@@ -264,9 +320,55 @@ export function BiomedicalMonitor({
         }
         ctx.stroke();
 
-        // Glowing leading cursor dots
+        // Channel 3: Capnography EtCO2 (Phase I-IV Alveolar Plateau + Subtle Clinical Fill)
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.14)';
+        let segStart = -1;
+        for (let x = 0; x <= w; x++) {
+          const blocked = x === w || isInEraseGap(x);
+          if (!blocked && segStart === -1) {
+            segStart = x;
+          } else if (blocked && segStart !== -1) {
+            const segEnd = x - 1;
+            ctx.beginPath();
+            ctx.moveTo(segStart, capnoBottomY);
+            for (let sx = segStart; sx <= segEnd; sx++) {
+              const norm = Math.min(1, etco2BufferRef.current[sx] / CAPNO_SCALE_MAX_MMHG);
+              ctx.lineTo(sx, capnoBottomY - norm * capnoHeight);
+            }
+            ctx.lineTo(segEnd, capnoBottomY);
+            ctx.closePath();
+            ctx.fill();
+            segStart = -1;
+          }
+        }
+
+        ctx.strokeStyle = capnoColor;
+        ctx.lineWidth = 1.95;
+        ctx.beginPath();
+        penDown = false;
+        for (let x = 0; x < w; x++) {
+          if (isInEraseGap(x)) {
+            penDown = false;
+            continue;
+          }
+          const norm = Math.min(1, etco2BufferRef.current[x] / CAPNO_SCALE_MAX_MMHG);
+          const y = capnoBottomY - norm * capnoHeight;
+          if (!penDown) {
+            ctx.moveTo(x, y);
+            penDown = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+
+        // Glowing leading cursor dots across all 3 channels
         const headEcgY = ecgBaselineY - ecgBufferRef.current[headCol] * ecgScaleY;
         const headPpgY = ppgBottomY - ppgBufferRef.current[headCol] * ppgHeight;
+        const headCapnoY =
+          capnoBottomY -
+          Math.min(1, etco2BufferRef.current[headCol] / CAPNO_SCALE_MAX_MMHG) *
+            capnoHeight;
 
         ctx.fillStyle = ecgColor;
         ctx.beginPath();
@@ -277,6 +379,11 @@ export function BiomedicalMonitor({
         ctx.beginPath();
         ctx.arc(headCol, headPpgY, 2.8, 0, Math.PI * 2);
         ctx.fill();
+
+        ctx.fillStyle = capnoColor;
+        ctx.beginPath();
+        ctx.arc(headCol, headCapnoY, 2.8, 0, Math.PI * 2);
+        ctx.fill();
       }
 
       // Crisp inline channel annotations
@@ -285,14 +392,22 @@ export function BiomedicalMonitor({
         cfg.rhythm === 'st_elevation'
           ? 'rgba(251, 113, 133, 0.95)'
           : 'rgba(16, 185, 129, 0.92)';
-      ctx.fillText(copy.leadII, 10, 16);
+      ctx.fillText(copy.leadII, 10, 15);
 
       ctx.fillStyle = 'rgba(56, 189, 248, 0.92)';
-      ctx.fillText(copy.spo2Pleth, 10, Math.round(cssHeight * 0.58) + 15);
+      ctx.fillText(copy.spo2Pleth, 10, divider1Y + 14);
 
-      // Calibration pulse 1mV tag on right
-      ctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
-      ctx.fillText('1.0 mV / 10 mm', cssWidth - 96, 16);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.94)';
+      ctx.fillText(copy.capnographyEtco2, 10, divider2Y + 14);
+
+      // Right-aligned scale markers
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+      ctx.fillText('1.0 mV / 10 mm', cssWidth - 96, 15);
+      ctx.fillText(
+        `RR ${cfg.respirationRateBpm}/m • 0-${CAPNO_SCALE_MAX_MMHG}`,
+        cssWidth - 118,
+        divider2Y + 14
+      );
 
       rafId = requestAnimationFrame(renderFrame);
     };
@@ -303,7 +418,7 @@ export function BiomedicalMonitor({
       cancelAnimationFrame(rafId);
       resizeObserver.disconnect();
     };
-  }, [copy.leadII, copy.spo2Pleth]);
+  }, [copy.leadII, copy.spo2Pleth, copy.capnographyEtco2]);
 
   const rhythmOptions: Array<{ id: RhythmPreset; label: string }> = [
     { id: 'normal_sinus', label: copy.rhythmNormalSinus },
@@ -320,6 +435,21 @@ export function BiomedicalMonitor({
       onUpdateVitals({ ...patient.vitals, heartRate: 76 });
     }
   };
+
+  const adjustThreshold = (
+    key: keyof TelemetryAlarmThresholds,
+    value: number,
+    min: number,
+    max: number
+  ) => {
+    const clamped = Math.max(min, Math.min(max, Math.round(value)));
+    setAlarmThresholds((prev) => ({ ...prev, [key]: clamped }));
+  };
+
+  const hrBreached = activeAlarms.some((a) => a.id === 'hr_high');
+  const spo2Breached = activeAlarms.some((a) => a.id === 'spo2_low');
+  const etco2Breached = activeAlarms.some((a) => a.id === 'etco2_high');
+  const hasCriticalAlarm = activeAlarms.some((a) => a.severity === 'critical');
 
   const cardBg = darkMode
     ? 'bg-[#111B2E] border-slate-800 text-slate-100'
@@ -415,7 +545,60 @@ export function BiomedicalMonitor({
         </div>
       )}
 
-      {/* Telemetry Canvas + Live Digital Readouts */}
+      {/* Non-Intrusive Clinical Telemetry Alarm Threshold Breach Banner */}
+      {activeAlarms.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="telemetry-alarm-banner"
+          className={`px-4 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+            isSilenced
+              ? darkMode
+                ? 'bg-slate-900/90 border-slate-800 text-slate-300'
+                : 'bg-slate-100 border-slate-200 text-slate-600'
+              : hasCriticalAlarm
+                ? darkMode
+                  ? 'bg-rose-950/85 border-rose-800 text-rose-100'
+                  : 'bg-[#FFF1F2] border-[#FECDD3] text-[#9F1239]'
+                : darkMode
+                  ? 'bg-amber-950/75 border-amber-800 text-amber-100'
+                  : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider shrink-0">
+              <BellAlertIcon className="w-3.5 h-3.5" />
+              {copy.alarmActivePrefix}:
+            </span>
+            {activeAlarms.map((alarm) => (
+              <span
+                key={alarm.id}
+                data-testid={`alarm-badge-${alarm.id}`}
+                className={`font-mono text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                  isSilenced
+                    ? 'border-slate-300 dark:border-slate-700 bg-white/60 dark:bg-slate-800'
+                    : alarm.severity === 'critical'
+                      ? 'border-rose-400/70 bg-rose-500/15'
+                      : 'border-amber-400/70 bg-amber-500/15'
+                }`}
+              >
+                {alarm.message}
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setSilencedSignature(isSilenced ? null : alarmSignature)
+            }
+            className="font-mono text-[10px] font-semibold px-2 py-0.5 rounded border border-current/30 hover:bg-current/10 cursor-pointer shrink-0"
+          >
+            {isSilenced ? copy.alarmSilenced : copy.alarmSilence}
+          </button>
+        </div>
+      )}
+
+      {/* 3-Channel Telemetry Canvas + Live Digital Readouts */}
       <div className="p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
         <div className="lg:col-span-8 flex flex-col gap-2 min-w-0">
           <div
@@ -426,7 +609,7 @@ export function BiomedicalMonitor({
               ref={canvasRef}
               data-testid="biomedical-ecg-canvas"
               className="block w-full"
-              aria-label="Live Lead-II ECG and SpO2 Plethysmograph Monitor"
+              aria-label="Live 3-Channel Lead-II ECG, SpO2 Plethysmograph, and Capnography EtCO2 Monitor"
             />
           </div>
 
@@ -463,23 +646,123 @@ export function BiomedicalMonitor({
               );
             })}
           </div>
+
+          {/* Interactive Clinical Alarm Threshold Knobs */}
+          <div
+            className={`rounded-lg border px-2.5 py-2 flex flex-wrap items-center gap-2.5 text-[11px] ${
+              darkMode
+                ? 'border-slate-800 bg-[#0D1627]'
+                : 'border-slate-200 bg-slate-50/90'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <BellAlertIcon className="w-3.5 h-3.5 text-[#0369A1] dark:text-sky-400" />
+              {copy.alarmThresholdsTitle}
+            </span>
+
+            {/* HR High Knob */}
+            <label
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border font-mono text-[11px] ${
+                hrBreached
+                  ? 'border-[#E11D48] bg-rose-500/10 text-[#BE123C] dark:text-rose-300'
+                  : darkMode
+                    ? 'border-slate-700 bg-slate-900 text-slate-200'
+                    : 'border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              <span className="text-[10px] font-semibold">{copy.alarmHrHigh}</span>
+              <input
+                type="number"
+                data-testid="alarm-knob-hr"
+                aria-label={copy.alarmHrHigh}
+                min={60}
+                max={200}
+                step={5}
+                value={alarmThresholds.hrHighBpm}
+                onChange={(e) =>
+                  adjustThreshold('hrHighBpm', Number(e.target.value), 60, 200)
+                }
+                className="w-12 text-right font-mono font-bold bg-transparent focus:outline-none"
+              />
+              <span className="text-[10px] opacity-70">bpm</span>
+            </label>
+
+            {/* SpO2 Low Knob */}
+            <label
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border font-mono text-[11px] ${
+                spo2Breached
+                  ? 'border-[#E11D48] bg-rose-500/10 text-[#BE123C] dark:text-rose-300'
+                  : darkMode
+                    ? 'border-slate-700 bg-slate-900 text-slate-200'
+                    : 'border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              <span className="text-[10px] font-semibold">{copy.alarmSpo2Low}</span>
+              <input
+                type="number"
+                data-testid="alarm-knob-spo2"
+                aria-label={copy.alarmSpo2Low}
+                min={75}
+                max={99}
+                step={1}
+                value={alarmThresholds.spo2LowPercent}
+                onChange={(e) =>
+                  adjustThreshold('spo2LowPercent', Number(e.target.value), 75, 99)
+                }
+                className="w-11 text-right font-mono font-bold bg-transparent focus:outline-none"
+              />
+              <span className="text-[10px] opacity-70">%</span>
+            </label>
+
+            {/* EtCO2 High Knob */}
+            <label
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border font-mono text-[11px] ${
+                etco2Breached
+                  ? 'border-[#D97706] bg-amber-500/15 text-[#B45309] dark:text-amber-300'
+                  : darkMode
+                    ? 'border-slate-700 bg-slate-900 text-slate-200'
+                    : 'border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              <span className="text-[10px] font-semibold">{copy.alarmEtco2High}</span>
+              <input
+                type="number"
+                data-testid="alarm-knob-etco2"
+                aria-label={copy.alarmEtco2High}
+                min={30}
+                max={75}
+                step={1}
+                value={alarmThresholds.etco2HighMmHg}
+                onChange={(e) =>
+                  adjustThreshold('etco2HighMmHg', Number(e.target.value), 30, 75)
+                }
+                className="w-11 text-right font-mono font-bold bg-transparent focus:outline-none"
+              />
+              <span className="text-[10px] opacity-70">mmHg</span>
+            </label>
+          </div>
         </div>
 
         {/* Numeric Telemetry Readouts Grid */}
         <div className="lg:col-span-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-2 gap-2">
           {/* Heart Rate */}
-          <div className="rounded-lg bg-[#060E18] border border-slate-800 p-2.5 flex flex-col justify-between">
+          <div
+            className={`rounded-lg bg-[#060E18] border p-2.5 flex flex-col justify-between ${
+              hrBreached ? 'border-rose-500/80' : 'border-slate-800'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] font-semibold text-emerald-400">
                 HR (bpm)
               </span>
               <span className="font-mono text-[10px] text-slate-400">
-                +{news2.breakdown.heartRate}
+                &lt;{alarmThresholds.hrHighBpm}
               </span>
             </div>
             <div
               data-testid="telemetry-hr"
               className={`font-mono text-2xl font-bold leading-none mt-1 ${
+                hrBreached ||
                 patient.rhythmPreset === 'st_elevation' ||
                 news2.breakdown.heartRate >= 2
                   ? 'text-[#FB7185]'
@@ -491,19 +774,25 @@ export function BiomedicalMonitor({
           </div>
 
           {/* SpO2 */}
-          <div className="rounded-lg bg-[#060E18] border border-slate-800 p-2.5 flex flex-col justify-between">
+          <div
+            className={`rounded-lg bg-[#060E18] border p-2.5 flex flex-col justify-between ${
+              spo2Breached ? 'border-rose-500/80' : 'border-slate-800'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] font-semibold text-sky-400">
                 SpO2 (%)
               </span>
               <span className="font-mono text-[10px] text-slate-400">
-                S{patient.vitals.spo2Scale}
+                S{patient.vitals.spo2Scale} • &gt;{alarmThresholds.spo2LowPercent}
               </span>
             </div>
             <div
               data-testid="telemetry-spo2"
               className={`font-mono text-2xl font-bold leading-none mt-1 ${
-                news2.breakdown.spo2 >= 2 ? 'text-[#FB7185]' : 'text-[#38BDF8]'
+                spo2Breached || news2.breakdown.spo2 >= 2
+                  ? 'text-[#FB7185]'
+                  : 'text-[#38BDF8]'
               }`}
             >
               {patient.vitals.spo2}
@@ -511,24 +800,27 @@ export function BiomedicalMonitor({
             </div>
           </div>
 
-          {/* NIBP & MAP */}
-          <div className="rounded-lg bg-[#060E18] border border-slate-800 p-2.5 flex flex-col justify-between col-span-2 sm:col-span-1 lg:col-span-2">
+          {/* EtCO2 Capnography */}
+          <div
+            className={`rounded-lg bg-[#060E18] border p-2.5 flex flex-col justify-between ${
+              etco2Breached ? 'border-amber-400/90' : 'border-slate-800'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] font-semibold text-amber-300">
-                NIBP (mmHg)
+                EtCO2 (mmHg)
               </span>
               <span className="font-mono text-[10px] text-slate-400">
-                MAP {news2.meanArterialPressure}
+                &lt;{alarmThresholds.etco2HighMmHg}
               </span>
             </div>
             <div
-              className={`font-mono text-xl font-bold leading-none mt-1 ${
-                news2.breakdown.systolicBp >= 2
-                  ? 'text-[#FB7185]'
-                  : 'text-slate-100'
+              data-testid="telemetry-etco2"
+              className={`font-mono text-2xl font-bold leading-none mt-1 ${
+                etco2Breached ? 'text-[#FB7185]' : 'text-[#FBBF24]'
               }`}
             >
-              {patient.vitals.systolicBp}/{patient.vitals.diastolicBp}
+              {currentEtco2}
             </div>
           </div>
 
@@ -538,7 +830,7 @@ export function BiomedicalMonitor({
               RESP (/min)
             </span>
             <div
-              className={`font-mono text-xl font-bold leading-none mt-1 ${
+              className={`font-mono text-2xl font-bold leading-none mt-1 ${
                 news2.breakdown.respirationRate >= 2
                   ? 'text-[#FBBF24]'
                   : 'text-slate-100'
@@ -548,13 +840,34 @@ export function BiomedicalMonitor({
             </div>
           </div>
 
+          {/* NIBP & MAP */}
+          <div className="rounded-lg bg-[#060E18] border border-slate-800 p-2.5 flex flex-col justify-between">
+            <div className="flex items-center justify-between">
+              <span className="font-mono text-[10px] font-semibold text-slate-300">
+                NIBP
+              </span>
+              <span className="font-mono text-[10px] text-slate-400">
+                MAP {news2.meanArterialPressure}
+              </span>
+            </div>
+            <div
+              className={`font-mono text-lg font-bold leading-none mt-1 ${
+                news2.breakdown.systolicBp >= 2
+                  ? 'text-[#FB7185]'
+                  : 'text-slate-100'
+              }`}
+            >
+              {patient.vitals.systolicBp}/{patient.vitals.diastolicBp}
+            </div>
+          </div>
+
           {/* Temp */}
           <div className="rounded-lg bg-[#060E18] border border-slate-800 p-2.5 flex flex-col justify-between">
             <span className="font-mono text-[10px] font-semibold text-slate-300">
               TEMP (°C)
             </span>
             <div
-              className={`font-mono text-xl font-bold leading-none mt-1 ${
+              className={`font-mono text-lg font-bold leading-none mt-1 ${
                 news2.breakdown.temperatureC >= 2
                   ? 'text-[#FBBF24]'
                   : 'text-slate-100'
@@ -577,7 +890,7 @@ export function BiomedicalMonitor({
         >
           <div className="flex items-center justify-between mb-2.5">
             <span className="text-xs font-semibold text-[#0369A1] dark:text-sky-300">
-              {copy.simulateVitals} (Live NEWS2 + ECG Recalculation)
+              {copy.simulateVitals} (Live NEWS2 + 3-Channel Waveform Recalculation)
             </span>
             <button
               type="button"
@@ -627,6 +940,27 @@ export function BiomedicalMonitor({
                   })
                 }
                 className="accent-[#0369A1]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="flex justify-between font-mono text-[11px]">
+                <span>{copy.paramEtco2}</span>
+                <strong>{currentEtco2} mmHg</strong>
+              </span>
+              <input
+                type="range"
+                data-testid="sim-etco2-slider"
+                min={18}
+                max={65}
+                value={currentEtco2}
+                onChange={(e) =>
+                  onUpdateVitals({
+                    ...patient.vitals,
+                    etco2MmHg: Number(e.target.value),
+                  })
+                }
+                className="accent-[#D97706]"
               />
             </label>
 
@@ -691,7 +1025,7 @@ export function BiomedicalMonitor({
               />
             </label>
 
-            <div className="flex items-center gap-2 flex-wrap pt-1">
+            <div className="sm:col-span-2 lg:col-span-3 flex items-center gap-2 flex-wrap pt-1">
               <select
                 aria-label="ACVPU Consciousness"
                 value={patient.vitals.consciousness}

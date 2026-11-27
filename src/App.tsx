@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { INITIAL_PATIENTS } from './data/patients';
 import type {
   ActiveMedicationOrder,
@@ -13,13 +13,18 @@ import {
 } from './engines/triageNews2Engine';
 import { calculateCockcroftGaultCrCl } from './engines/drugInteractionEngine';
 import { exportClinicalLedgerCsv } from './engines/fhirExportEngine';
+import type { AdmittedPatientPipelineResult } from './engines/admissionEngine';
 import { TRANSLATIONS, type Locale } from './i18n/translations';
 import { WardQueueSidebar } from './components/WardQueueSidebar';
 import { BiomedicalMonitor } from './components/BiomedicalMonitor';
 import { ClinicalChartPanel } from './components/ClinicalChartPanel';
-import { CpoeAndFhirPanel } from './components/CpoeAndFhirPanel';
-import { PrintablePrescription } from './components/PrintablePrescription';
 import {
+  CpoeAndFhirPanel,
+  type RightPanelTab,
+} from './components/CpoeAndFhirPanel';
+import {
+  CheckIcon,
+  CodeBracketIcon,
   GlobeIcon,
   HeartPulseIcon,
   LockShieldIcon,
@@ -27,8 +32,13 @@ import {
   PillIcon,
   PrinterIcon,
   SunIcon,
+  UserPlusIcon,
   UsersWardIcon,
+  XIcon,
 } from './components/Icons';
+
+const AdmissionModal = lazy(() => import('./components/AdmissionModal'));
+const ERxPrintModal = lazy(() => import('./components/ERxPrintModal'));
 
 type MobilePane = 'ward' | 'chart' | 'cpoe';
 
@@ -40,7 +50,16 @@ export function App() {
   const [locale, setLocale] = useState<Locale>('en');
   const [darkMode, setDarkMode] = useState<boolean>(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>('chart');
+  const [rightTab, setRightTab] = useState<RightPanelTab>('cpoe');
   const [showRxModal, setShowRxModal] = useState<boolean>(false);
+  const [showAdmissionModal, setShowAdmissionModal] = useState<boolean>(false);
+  const [admissionNotice, setAdmissionNotice] = useState<{
+    patientName: string;
+    mrn: string;
+    news2Score: number;
+    crCl: number;
+    resourceCount: number;
+  } | null>(null);
 
   const copy = TRANSLATIONS[locale];
 
@@ -121,6 +140,19 @@ export function App() {
     }));
   };
 
+  const handleAdmitPatient = (result: AdmittedPatientPipelineResult) => {
+    setPatients((prev) => [result.patient, ...prev]);
+    setSelectedPatientId(result.patient.id);
+    setMobilePane('chart');
+    setAdmissionNotice({
+      patientName: result.patient.fullName,
+      mrn: result.patient.mrn,
+      news2Score: result.news2.totalScore,
+      crCl: result.renal.creatinineClearanceMlMin,
+      resourceCount: result.fhirBundle.entry.length,
+    });
+  };
+
   const handleExportCsv = () => {
     const csv = exportClinicalLedgerCsv(activePatient);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
@@ -137,6 +169,11 @@ export function App() {
   const handleSelectPatient = (id: string) => {
     setSelectedPatientId(id);
     setMobilePane('chart');
+  };
+
+  const handleJumpToFhir = () => {
+    setRightTab('fhir');
+    setMobilePane('cpoe');
   };
 
   return (
@@ -182,6 +219,16 @@ export function App() {
 
           {/* Right Workstation Controls */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="open-admission-modal-btn"
+              onClick={() => setShowAdmissionModal(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#059669] text-white text-xs font-semibold hover:bg-[#047857] transition-colors cursor-pointer"
+            >
+              <UserPlusIcon className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{copy.admitPatientBtn}</span>
+            </button>
+
             <button
               type="button"
               data-testid="open-rx-modal-btn"
@@ -287,6 +334,52 @@ export function App() {
         </div>
       </header>
 
+      {/* Newly Admitted Inpatient Toast Banner */}
+      {admissionNotice && (
+        <div
+          role="status"
+          data-testid="admission-success-banner"
+          className={`no-print border-b px-4 py-2 text-xs ${
+            darkMode
+              ? 'bg-emerald-950/75 border-emerald-800 text-emerald-100'
+              : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+          }`}
+        >
+          <div className="max-w-[1680px] mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <CheckIcon className="w-4 h-4 text-[#059669] shrink-0" />
+              <span className="font-semibold">
+                {admissionNotice.patientName} ({admissionNotice.mrn})
+              </span>
+              <span>— {copy.admissionSuccessToast}</span>
+              <span className="font-mono text-[11px] font-semibold">
+                NEWS2 {admissionNotice.news2Score} • CrCl {admissionNotice.crCl}{' '}
+                mL/min • FHIR {admissionNotice.resourceCount} resources
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="admission-inspect-fhir-btn"
+                onClick={handleJumpToFhir}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0369A1] text-white text-[11px] font-semibold hover:bg-[#0284C7] cursor-pointer"
+              >
+                <CodeBracketIcon className="w-3.5 h-3.5" />
+                {copy.inspectFhirBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdmissionNotice(null)}
+                aria-label="Dismiss admission banner"
+                className="p-1 rounded hover:bg-black/10 cursor-pointer"
+              >
+                <XIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Authentic 3-Column Clinical EHR Charting Shell */}
       <main className="no-print flex-1 max-w-[1680px] w-full mx-auto p-3 sm:p-4">
         <div className="grid grid-cols-1 xl:grid-cols-[290px_minmax(0,1fr)_395px] gap-3.5 items-start">
@@ -300,12 +393,13 @@ export function App() {
               rankedPatients={rankedPatients}
               selectedPatientId={activePatient.id}
               onSelectPatient={handleSelectPatient}
+              onOpenAdmission={() => setShowAdmissionModal(true)}
               copy={copy}
               darkMode={darkMode}
             />
           </div>
 
-          {/* CENTER COLUMN: Biomedical Monitor + Clinical Chart */}
+          {/* CENTER COLUMN: 3-Channel Biomedical Monitor + Clinical Chart */}
           <div
             className={`${
               mobilePane === 'chart' ? 'flex' : 'hidden'
@@ -344,6 +438,8 @@ export function App() {
               renal={activeRenal}
               onAddMedication={handleAddMedication}
               onRemoveMedication={handleRemoveMedication}
+              activeTab={rightTab}
+              onTabChange={setRightTab}
               copy={copy}
               darkMode={darkMode}
             />
@@ -361,23 +457,40 @@ export function App() {
       >
         <div className="max-w-[1680px] mx-auto flex flex-wrap items-center justify-between gap-2">
           <span>
-            {copy.appName} • {copy.syntheticNotice}
+            {copy.appName} v2.0 • {copy.syntheticNotice}
           </span>
           <span className="font-mono">
-            RCP NEWS2 • Cockcroft-Gault PK • HL7 FHIR R4 • Engineered by Truong Van Tinh
+            3-Ch Telemetry • RCP NEWS2 • Cockcroft-Gault PK • HL7 FHIR R4 • Engineered by Truong Van Tinh
           </span>
         </div>
       </footer>
 
-      {/* Printable Formal A4 e-Prescription Modal & Print Sheet */}
-      <PrintablePrescription
-        patient={activePatient}
-        news2={activeNews2}
-        renal={activeRenal}
-        isOpen={showRxModal}
-        onClose={() => setShowRxModal(false)}
-        copy={copy}
-      />
+      {/* Lazy-Loaded New Inpatient Admission Wizard Modal */}
+      {showAdmissionModal && (
+        <Suspense fallback={null}>
+          <AdmissionModal
+            isOpen={showAdmissionModal}
+            onClose={() => setShowAdmissionModal(false)}
+            onAdmitPatient={handleAdmitPatient}
+            copy={copy}
+            darkMode={darkMode}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Printable Formal A4 e-Prescription Modal & Print Sheet */}
+      {showRxModal && (
+        <Suspense fallback={null}>
+          <ERxPrintModal
+            patient={activePatient}
+            news2={activeNews2}
+            renal={activeRenal}
+            isOpen={showRxModal}
+            onClose={() => setShowRxModal(false)}
+            copy={copy}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

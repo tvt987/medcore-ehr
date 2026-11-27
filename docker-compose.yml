@@ -1,0 +1,84 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: medcore-ehr-web
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - medcore-net
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: medcore-ehr-api
+    ports:
+      - "8000:8000"
+    environment:
+      MEDCORE_ENV: production
+      DATABASE_URL: postgresql://medcore:medcore_dev_secret@postgres:5432/medcore_ehr
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - medcore-net
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: medcore-ehr-postgres
+    environment:
+      POSTGRES_DB: medcore_ehr
+      POSTGRES_USER: medcore
+      POSTGRES_PASSWORD: medcore_dev_secret
+    ports:
+      - "5432:5432"
+    volumes:
+      - medcore_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medcore -d medcore_ehr"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - medcore-net
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: medcore-ehr-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - medcore_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - medcore-net
+    restart: unless-stopped
+
+volumes:
+  medcore_pgdata:
+  medcore_redisdata:
+
+networks:
+  medcore-net:
+    driver: bridge
