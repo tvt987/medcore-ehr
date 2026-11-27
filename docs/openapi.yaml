@@ -1,14 +1,15 @@
 openapi: 3.1.0
 info:
-  title: MedCore Clinical EHR — HL7 FHIR R4 & CPOE CDS API
-  version: 2.0.0
-  summary: Enterprise Clinical Decision Support, RCP NEWS2 Triage, and HL7 FHIR R4 Interoperability API
+  title: MedCore Clinical EHR — HL7 FHIR R4, Sepsis-3 & CPOE CDS API
+  version: 3.0.0
+  summary: Enterprise Clinical Decision Support, RCP NEWS2, Sepsis-3 Hour-1 Bundle, and HL7 FHIR R4 Validator API
   description: >
-    Production-grade FastAPI HealthTech service powering MedCore Clinical EHR v2.0.
+    Production-grade FastAPI HealthTech service powering MedCore Clinical EHR v3.0.
     Implements Royal College of Physicians NEWS2 acuity scoring (0-20, Scale 1 & Scale 2),
-    Cockcroft-Gault Creatinine Clearance, 30-drug RxNorm CPOE Drug-Drug Interaction &
+    Sepsis-3 qSOFA (0-3) & 6-Organ SOFA (0-24) with Surviving Sepsis Campaign Hour-1 Bundle
+    compliance, Cockcroft-Gault Creatinine Clearance, 30-drug RxNorm CPOE Drug-Drug Interaction &
     Allergy Cross-Reactivity checks with verified safe auto-substitutes, and HL7 FHIR R4
-    interoperability endpoints with HIPAA-style zero-PHI structured audit headers.
+    interoperability & strict FHIRPath Bundle Validation/Auto-Repair with HIPAA-style zero-PHI audit headers.
   contact:
     name: Truong Van Tinh — Solution Architect & Staff Full-Stack Engineer
     url: https://github.com/tvt987/medcore-ehr
@@ -23,10 +24,12 @@ tags:
     description: Service health and clinical engine telemetry
   - name: Triage
     description: Royal College of Physicians (RCP) NEWS2 scoring
+  - name: Sepsis-3 Clinical Stewardship
+    description: Sepsis-3 qSOFA (0-3), 6-organ SOFA (0-24), mortality risk tier & Surviving Sepsis Campaign Hour-1 Bundle
   - name: CPOE Clinical Decision Support
     description: Drug-Drug Interaction, Allergy Cross-Reactivity, Cockcroft-Gault PK & Safe Auto-Substitute
   - name: HL7 FHIR R4
-    description: Spec-compliant HL7 FHIR R4 Patient, Admission, and $everything Bundle endpoints
+    description: Spec-compliant HL7 FHIR R4 Patient, Admission, $everything Bundle & strict FHIRPath Validator endpoints
 
 paths:
   /health:
@@ -163,6 +166,61 @@ paths:
             application/fhir+json:
               schema:
                 $ref: "#/components/schemas/FhirOperationOutcome"
+
+  /api/v1/clinical/sepsis-assess:
+    post:
+      tags: [Sepsis-3 Clinical Stewardship]
+      summary: Compute Sepsis-3 qSOFA (0-3), 6-organ SOFA (0-24), mortality risk tier & Hour-1 Bundle requirements
+      operationId: assessClinicalSepsis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SepsisAssessmentRequest"
+      responses:
+        "200":
+          description: Complete Sepsis-3 early-warning assessment and Surviving Sepsis Hour-1 Bundle compliance report
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SepsisAssessmentResponse"
+        "422":
+          description: Out-of-range physiological or organ biomarker input (e.g., GCS outside 3-15)
+
+  /api/v1/fhir/validate:
+    post:
+      tags: [HL7 FHIR R4]
+      summary: Strict HL7 FHIR R4 structural, LOINC/RxNorm coding & referential integrity validator with optional Auto-Repair
+      operationId: validateFhirBundle
+      parameters:
+        - name: auto_repair
+          in: query
+          required: false
+          description: When true, returns a deterministically repaired 100% valid HL7 FHIR R4 Bundle and fix audit trail
+          schema:
+            type: boolean
+            default: false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Raw HL7 FHIR R4 Bundle JSON or wrapper object { bundle, auto_repair }
+      responses:
+        "200":
+          description: FHIRPath diagnostic validation report (error & warning counts, suggested fixes, optional repaired_bundle)
+          headers:
+            X-Audit-Request-Id:
+              $ref: "#/components/headers/XAuditRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FhirValidateResponse"
 
 components:
   headers:
@@ -499,3 +557,113 @@ components:
               severity: { type: string }
               code: { type: string }
               diagnostics: { type: string }
+
+    SepsisAssessmentRequest:
+      type: object
+      required: [respiration_rate, systolic_bp]
+      properties:
+        respiration_rate: { type: number, minimum: 4, maximum: 60 }
+        systolic_bp: { type: number, minimum: 40, maximum: 280 }
+        diastolic_bp: { type: number, minimum: 20, maximum: 180, default: 70 }
+        map_mmhg: { type: [number, "null"] }
+        gcs: { type: integer, minimum: 3, maximum: 15, default: 15 }
+        pao2_fio2_ratio: { type: number, minimum: 20, maximum: 700, default: 420 }
+        on_respiratory_support: { type: boolean, default: true }
+        platelets_k_ul: { type: number, minimum: 1, maximum: 1500, default: 220 }
+        bilirubin_mg_dl: { type: number, minimum: 0.1, maximum: 40, default: 0.8 }
+        vasopressor:
+          type: string
+          enum:
+            - none
+            - dopamine_low_or_dobutamine
+            - dopamine_mid_or_epi_norepi_low
+            - dopamine_high_or_epi_norepi_high
+          default: none
+        creatinine_mg_dl: { type: number, minimum: 0.1, maximum: 25, default: 0.9 }
+        urine_output_ml_day: { type: [number, "null"] }
+        serum_lactate_mmol_l: { type: number, minimum: 0.1, maximum: 30, default: 1.2 }
+        weight_kg: { type: number, exclusiveMinimum: 0, maximum: 350, default: 70 }
+        baseline_sofa: { type: integer, minimum: 0, maximum: 24, default: 0 }
+        completed_bundle_steps:
+          type: array
+          items: { type: string }
+
+    SepsisAssessmentResponse:
+      type: object
+      required:
+        - qsofa_score
+        - qsofa_criteria
+        - qsofa_positive
+        - sofa_total
+        - baseline_sofa
+        - sofa_delta
+        - sofa_breakdown
+        - map_mmhg
+        - sepsis_alert
+        - septic_shock_alert
+        - mortality_risk_tier
+        - estimated_mortality_range
+        - crystalloid_bolus_ml
+        - hour1_bundle_required
+        - hour1_bundle_steps
+        - bundle_compliance_percent
+        - clinical_summary
+      properties:
+        qsofa_score: { type: integer, minimum: 0, maximum: 3 }
+        qsofa_criteria: { type: object }
+        qsofa_positive: { type: boolean }
+        sofa_total: { type: integer, minimum: 0, maximum: 24 }
+        baseline_sofa: { type: integer, minimum: 0, maximum: 24 }
+        sofa_delta: { type: integer, minimum: 0, maximum: 24 }
+        sofa_breakdown: { type: object }
+        map_mmhg: { type: integer }
+        sepsis_alert: { type: boolean }
+        septic_shock_alert: { type: boolean }
+        mortality_risk_tier:
+          type: string
+          enum: [low, moderate, high, critical, extreme]
+        estimated_mortality_range: { type: string }
+        crystalloid_bolus_ml: { type: integer }
+        hour1_bundle_required: { type: boolean }
+        hour1_bundle_steps:
+          type: array
+          items: { type: object }
+        bundle_compliance_percent: { type: integer, minimum: 0, maximum: 100 }
+        clinical_summary: { type: string }
+
+    FhirDiagnosticIssue:
+      type: object
+      required: [severity, code, fhir_path, message, suggested_fix]
+      properties:
+        severity: { type: string, enum: [error, warning] }
+        code: { type: string }
+        fhir_path: { type: string }
+        message: { type: string }
+        suggested_fix: { type: string }
+
+    FhirValidateResponse:
+      type: object
+      required:
+        - valid
+        - error_count
+        - warning_count
+        - checked_resource_count
+        - resource_counts
+        - issues
+      properties:
+        valid: { type: boolean }
+        error_count: { type: integer }
+        warning_count: { type: integer }
+        checked_resource_count: { type: integer }
+        resource_counts:
+          type: object
+          additionalProperties: { type: integer }
+        issues:
+          type: array
+          items:
+            $ref: "#/components/schemas/FhirDiagnosticIssue"
+        repaired_bundle:
+          type: ["object", "null"]
+        applied_fixes:
+          type: array
+          items: { type: string }

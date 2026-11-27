@@ -15,19 +15,24 @@ from . import __version__
 from .clinical import (
     BASE_FHIR_URN,
     CLINICAL_FORMULARY,
+    assess_sepsis3,
     build_fhir_everything_bundle,
     build_fhir_patient_resource,
     calculate_news2,
     evaluate_cpoe_order,
+    validate_fhir_r4_bundle_strict,
     ward_repository,
 )
 from .models import (
     CdsCheckOrderRequest,
     CdsSafetyReportResponse,
     FhirBundleResponse,
+    FhirValidateResponse,
     HealthResponse,
     News2Assessment,
     PatientAdmissionRequest,
+    SepsisAssessmentRequest,
+    SepsisAssessmentResponse,
     VitalSignsInput,
 )
 
@@ -249,3 +254,37 @@ def get_fhir_patient_everything(patient_id: str) -> JSONResponse:
         )
     bundle = build_fhir_everything_bundle(patient)
     return JSONResponse(content=bundle, media_type="application/fhir+json")
+
+
+@app.post(
+    "/api/v1/clinical/sepsis-assess",
+    response_model=SepsisAssessmentResponse,
+    tags=["Sepsis-3 Clinical Stewardship"],
+)
+def assess_clinical_sepsis(payload: SepsisAssessmentRequest) -> SepsisAssessmentResponse:
+    """Computes Sepsis-3 qSOFA (0-3), 6-organ SOFA (0-24), mortality risk tier & SSC Hour-1 Bundle."""
+    return assess_sepsis3(payload)
+
+
+@app.post(
+    "/api/v1/fhir/validate",
+    response_model=FhirValidateResponse,
+    tags=["HL7 FHIR R4"],
+)
+def validate_fhir_bundle(
+    payload: dict[str, Any], auto_repair: bool = False
+) -> FhirValidateResponse:
+    """Validates an HL7 FHIR R4 Bundle for structural invariants, LOINC/RxNorm coding & referential integrity."""
+    if (
+        isinstance(payload, dict)
+        and "bundle" in payload
+        and "resourceType" not in payload
+        and isinstance(payload["bundle"], dict)
+    ):
+        bundle_obj = payload["bundle"]
+        repair_flag = bool(payload.get("auto_repair", auto_repair))
+    else:
+        bundle_obj = payload
+        repair_flag = auto_repair
+
+    return validate_fhir_r4_bundle_strict(bundle_obj, auto_repair=repair_flag)

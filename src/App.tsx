@@ -34,11 +34,13 @@ import {
   SunIcon,
   UserPlusIcon,
   UsersWardIcon,
+  WrenchCheckIcon,
   XIcon,
 } from './components/Icons';
 
 const AdmissionModal = lazy(() => import('./components/AdmissionModal'));
 const ERxPrintModal = lazy(() => import('./components/ERxPrintModal'));
+const FhirValidatorModal = lazy(() => import('./components/FhirValidatorModal'));
 
 type MobilePane = 'ward' | 'chart' | 'cpoe';
 
@@ -53,6 +55,7 @@ export function App() {
   const [rightTab, setRightTab] = useState<RightPanelTab>('cpoe');
   const [showRxModal, setShowRxModal] = useState<boolean>(false);
   const [showAdmissionModal, setShowAdmissionModal] = useState<boolean>(false);
+  const [showFhirValidatorModal, setShowFhirValidatorModal] = useState<boolean>(false);
   const [admissionNotice, setAdmissionNotice] = useState<{
     patientName: string;
     mrn: string;
@@ -227,6 +230,20 @@ export function App() {
             >
               <UserPlusIcon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{copy.admitPatientBtn}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="open-fhir-validator-btn"
+              onClick={() => setShowFhirValidatorModal(true)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                darkMode
+                  ? 'border-sky-800 bg-sky-950/70 text-sky-200 hover:bg-sky-900/80'
+                  : 'border-[#BAE6FD] bg-[#E0F2FE] text-[#0369A1] hover:bg-[#BAE6FD]/70'
+              }`}
+            >
+              <WrenchCheckIcon className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{copy.fhirValidatorBtn}</span>
             </button>
 
             <button
@@ -440,6 +457,7 @@ export function App() {
               onRemoveMedication={handleRemoveMedication}
               activeTab={rightTab}
               onTabChange={setRightTab}
+              onOpenFhirValidator={() => setShowFhirValidatorModal(true)}
               copy={copy}
               darkMode={darkMode}
             />
@@ -457,10 +475,10 @@ export function App() {
       >
         <div className="max-w-[1680px] mx-auto flex flex-wrap items-center justify-between gap-2">
           <span>
-            {copy.appName} v2.0 • {copy.syntheticNotice}
+            {copy.appName} v3.0 • {copy.syntheticNotice}
           </span>
           <span className="font-mono">
-            3-Ch Telemetry • RCP NEWS2 • Cockcroft-Gault PK • HL7 FHIR R4 • Engineered by Truong Van Tinh
+            3-Ch Telemetry • RCP NEWS2 • Sepsis-3 Hour-1 • 72h ICU Labs • Cockcroft-Gault PK • HL7 FHIR R4 Validator • Engineered by Truong Van Tinh
           </span>
         </div>
       </footer>
@@ -472,6 +490,21 @@ export function App() {
             isOpen={showAdmissionModal}
             onClose={() => setShowAdmissionModal(false)}
             onAdmitPatient={handleAdmitPatient}
+            copy={copy}
+            darkMode={darkMode}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Interactive HL7 FHIR R4 Bundle Validator & Auto-Repair Modal */}
+      {showFhirValidatorModal && (
+        <Suspense fallback={null}>
+          <FhirValidatorModal
+            isOpen={showFhirValidatorModal}
+            onClose={() => setShowFhirValidatorModal(false)}
+            patient={activePatient}
+            news2={activeNews2}
+            renal={activeRenal}
             copy={copy}
             darkMode={darkMode}
           />

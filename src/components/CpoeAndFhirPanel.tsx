@@ -37,6 +37,7 @@ interface CpoeAndFhirPanelProps {
   onRemoveMedication: (orderId: string) => void;
   activeTab: RightPanelTab;
   onTabChange: (tab: RightPanelTab) => void;
+  onOpenFhirValidator?: () => void;
   copy: ClinicalCopy;
   darkMode: boolean;
 }
@@ -102,6 +103,7 @@ export function CpoeAndFhirPanel({
   onRemoveMedication,
   activeTab,
   onTabChange,
+  onOpenFhirValidator,
   copy,
   darkMode,
 }: CpoeAndFhirPanelProps) {
@@ -598,6 +600,7 @@ export function CpoeAndFhirPanel({
             patient={patient}
             news2={news2}
             renal={renal}
+            onOpenValidator={onOpenFhirValidator}
             copy={copy}
             darkMode={darkMode}
           />

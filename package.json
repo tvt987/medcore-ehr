@@ -1,8 +1,8 @@
 {
   "name": "medcore-ehr",
   "private": true,
-  "version": "2.0.0",
-  "description": "Enterprise Clinical EHR Workstation, Real-Time Biomedical Vital Signs Monitor, CPOE Drug-Interaction Guard & HL7 FHIR R4 Interop Portal",
+  "version": "3.0.0",
+  "description": "MedCore Clinical EHR v3.0 — Hospital Workstation with Sepsis-3 Hour-1 Bundle, 72h ICU Lab Sparklines, Interactive HL7 FHIR R4 Validator & CPOE Safety Guard",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -16,16 +16,25 @@ from .models import (
     CdsSafetyReportResponse,
     ConsciousnessLevel,
     DrugInteractionAlertModel,
+    FhirDiagnosticIssueModel,
+    FhirValidateResponse,
+    Hour1BundleStepModel,
     News2Assessment,
     News2Breakdown,
     News2RiskLevel,
     PatientAdmissionRequest,
     PatientRecordModel,
+    QsofaCriteriaModel,
     RenalDoseAlertModel,
     RenalFunctionAssessment,
     RouteType,
     SafeSubstituteModel,
+    SepsisAssessmentRequest,
+    SepsisAssessmentResponse,
+    SepsisMortalityTier,
+    SofaBreakdownModel,
     SpO2Scale,
+    VasopressorTier,
     VitalSignsInput,
     WeightBasedDoseCheckModel,
 )
@@ -2300,3 +2309,792 @@ class WardRepository:
 
 
 ward_repository = WardRepository()
+
+
+# ---------------------------------------------------------------------------
+# v3.0 Sepsis-3 Early-Warning (qSOFA 0-3, SOFA 0-24) & SSC Hour-1 Bundle
+# ---------------------------------------------------------------------------
+
+
+def _score_sofa_respiration(pao2_fio2: float, on_respiratory_support: bool) -> int:
+    if pao2_fio2 >= 400:
+        return 0
+    if pao2_fio2 >= 300:
+        return 1
+    if pao2_fio2 >= 200:
+        return 2
+    if not on_respiratory_support:
+        return 2
+    if pao2_fio2 >= 100:
+        return 3
+    return 4
+
+
+def _score_sofa_coagulation(platelets_k_ul: float) -> int:
+    if platelets_k_ul >= 150:
+        return 0
+    if platelets_k_ul >= 100:
+        return 1
+    if platelets_k_ul >= 50:
+        return 2
+    if platelets_k_ul >= 20:
+        return 3
+    return 4
+
+
+def _score_sofa_liver(bilirubin_mg_dl: float) -> int:
+    if bilirubin_mg_dl < 1.2:
+        return 0
+    if bilirubin_mg_dl < 2.0:
+        return 1
+    if bilirubin_mg_dl < 6.0:
+        return 2
+    if bilirubin_mg_dl < 12.0:
+        return 3
+    return 4
+
+
+def _score_sofa_cardiovascular(map_mmhg: int, vasopressor: VasopressorTier) -> int:
+    if vasopressor == "dopamine_high_or_epi_norepi_high":
+        return 4
+    if vasopressor == "dopamine_mid_or_epi_norepi_low":
+        return 3
+    if vasopressor == "dopamine_low_or_dobutamine":
+        return 2
+    return 1 if map_mmhg < 70 else 0
+
+
+def _score_sofa_cns(gcs: int) -> int:
+    if gcs >= 15:
+        return 0
+    if gcs >= 13:
+        return 1
+    if gcs >= 10:
+        return 2
+    if gcs >= 6:
+        return 3
+    return 4
+
+
+def _score_sofa_renal(creatinine_mg_dl: float, urine_output_ml_day: float | None) -> int:
+    if creatinine_mg_dl >= 5.0:
+        score = 4
+    elif creatinine_mg_dl >= 3.5:
+        score = 3
+    elif creatinine_mg_dl >= 2.0:
+        score = 2
+    elif creatinine_mg_dl >= 1.2:
+        score = 1
+    else:
+        score = 0
+
+    if urine_output_ml_day is not None:
+        if urine_output_ml_day < 200:
+            score = max(score, 4)
+        elif urine_output_ml_day < 500:
+            score = max(score, 3)
+    return score
+
+
+def assess_sepsis3(req: SepsisAssessmentRequest) -> SepsisAssessmentResponse:
+    """Computes Sepsis-3 qSOFA (0-3), 6-organ SOFA (0-24), mortality tier & Hour-1 Bundle requirements."""
+    map_mmhg = (
+        int(round(req.map_mmhg))
+        if req.map_mmhg is not None
+        else int(round((req.systolic_bp + 2.0 * req.diastolic_bp) / 3.0))
+    )
+
+    qsofa_criteria = QsofaCriteriaModel(
+        tachypnea_rr_ge_22=req.respiration_rate >= 22,
+        hypotension_sbp_le_100=req.systolic_bp <= 100,
+        altered_mentation_gcs_lt_15=req.gcs < 15,
+    )
+    qsofa_score = (
+        int(qsofa_criteria.tachypnea_rr_ge_22)
+        + int(qsofa_criteria.hypotension_sbp_le_100)
+        + int(qsofa_criteria.altered_mentation_gcs_lt_15)
+    )
+    qsofa_positive = qsofa_score >= 2
+
+    sofa_breakdown = SofaBreakdownModel(
+        respiration=_score_sofa_respiration(
+            req.pao2_fio2_ratio, req.on_respiratory_support
+        ),
+        coagulation=_score_sofa_coagulation(req.platelets_k_ul),
+        liver=_score_sofa_liver(req.bilirubin_mg_dl),
+        cardiovascular=_score_sofa_cardiovascular(map_mmhg, req.vasopressor),
+        cns=_score_sofa_cns(req.gcs),
+        renal=_score_sofa_renal(req.creatinine_mg_dl, req.urine_output_ml_day),
+    )
+    sofa_total = (
+        sofa_breakdown.respiration
+        + sofa_breakdown.coagulation
+        + sofa_breakdown.liver
+        + sofa_breakdown.cardiovascular
+        + sofa_breakdown.cns
+        + sofa_breakdown.renal
+    )
+    sofa_delta = max(0, sofa_total - req.baseline_sofa)
+
+    sepsis_alert = sofa_delta >= 2 or qsofa_positive
+    septic_shock_alert = (
+        sepsis_alert and req.vasopressor != "none" and req.serum_lactate_mmol_l > 2.0
+    )
+
+    mortality_risk_tier: SepsisMortalityTier
+    if sofa_total >= 15:
+        mortality_risk_tier = "extreme"
+        estimated_mortality_range = "> 80% ICU Mortality"
+    elif sofa_total >= 10:
+        mortality_risk_tier = "critical"
+        estimated_mortality_range = "40-60% ICU Mortality"
+    elif sofa_total >= 6:
+        mortality_risk_tier = "high"
+        estimated_mortality_range = "15-33% ICU Mortality"
+    elif sofa_total >= 2 or qsofa_positive:
+        mortality_risk_tier = "moderate"
+        estimated_mortality_range = "~10% Hospital Mortality"
+    else:
+        mortality_risk_tier = "low"
+        estimated_mortality_range = "< 5% Baseline Risk"
+
+    bolus_ml = int(round(req.weight_kg * 30.0))
+    fluid_indicated = (
+        map_mmhg < 65 or req.systolic_bp <= 90 or req.serum_lactate_mmol_l >= 4.0
+    )
+    vaso_indicated = map_mmhg < 65 or req.vasopressor != "none"
+    done_set = set(req.completed_bundle_steps)
+
+    bundle_steps = [
+        Hour1BundleStepModel(
+            id="measure_lactate",
+            order=1,
+            title="Measure Serum Lactate",
+            detail=(
+                f"Lactate {req.serum_lactate_mmol_l:.1f} mmol/L (> 2.0) — repeat within 2-4h."
+                if req.serum_lactate_mmol_l > 2.0
+                else "Obtain initial serum lactate; repeat if > 2.0 mmol/L."
+            ),
+            required_now=True,
+            completed="measure_lactate" in done_set,
+        ),
+        Hour1BundleStepModel(
+            id="blood_cultures",
+            order=2,
+            title="Obtain 2 Sets Blood Cultures Prior to Antibiotics",
+            detail="Draw aerobic + anaerobic blood cultures prior to antimicrobial administration.",
+            required_now=True,
+            completed="blood_cultures" in done_set,
+        ),
+        Hour1BundleStepModel(
+            id="broad_spectrum_abx",
+            order=3,
+            title="Administer Broad-Spectrum IV Antibiotics",
+            detail="Initiate empiric broad-spectrum IV antimicrobials within 60 minutes.",
+            required_now=True,
+            completed="broad_spectrum_abx" in done_set,
+        ),
+        Hour1BundleStepModel(
+            id="crystalloid_30ml_kg",
+            order=4,
+            title=f"Begin 30 mL/kg Crystalloid ({bolus_ml} mL)",
+            detail=f"Weight-adjusted {bolus_ml} mL balanced crystalloid for hypotension or lactate >= 4.0 mmol/L.",
+            required_now=fluid_indicated,
+            completed="crystalloid_30ml_kg" in done_set,
+        ),
+        Hour1BundleStepModel(
+            id="vasopressors_map_65",
+            order=5,
+            title="Initiate Vasopressors for MAP >= 65 mmHg",
+            detail=f"Titrate Norepinephrine to maintain MAP >= 65 mmHg (current MAP {map_mmhg} mmHg).",
+            required_now=vaso_indicated,
+            completed="vasopressors_map_65" in done_set,
+        ),
+    ]
+
+    completed_count = sum(1 for st in bundle_steps if st.completed)
+    compliance_pct = int(round((completed_count / len(bundle_steps)) * 100))
+
+    if septic_shock_alert:
+        summary = (
+            f"SEPTIC SHOCK ALERT: SOFA {sofa_total} (delta +{sofa_delta}), "
+            f"qSOFA {qsofa_score}/3, Lactate {req.serum_lactate_mmol_l:.1f} mmol/L on vasopressors."
+        )
+    elif sepsis_alert:
+        summary = (
+            f"SEPSIS-3 ALERT: Acute organ dysfunction (SOFA {sofa_total}, delta +{sofa_delta}; "
+            f"qSOFA {qsofa_score}/3). Execute Surviving Sepsis Hour-1 Bundle ({bolus_ml} mL crystalloid target)."
+        )
+    else:
+        summary = (
+            f"Low Sepsis-3 Probability: SOFA {sofa_total} (delta +{sofa_delta}), "
+            f"qSOFA {qsofa_score}/3. Maintain routine NEWS2 surveillance."
+        )
+
+    return SepsisAssessmentResponse(
+        qsofa_score=qsofa_score,
+        qsofa_criteria=qsofa_criteria,
+        qsofa_positive=qsofa_positive,
+        sofa_total=sofa_total,
+        baseline_sofa=req.baseline_sofa,
+        sofa_delta=sofa_delta,
+        sofa_breakdown=sofa_breakdown,
+        map_mmhg=map_mmhg,
+        sepsis_alert=sepsis_alert,
+        septic_shock_alert=septic_shock_alert,
+        mortality_risk_tier=mortality_risk_tier,
+        estimated_mortality_range=estimated_mortality_range,
+        crystalloid_bolus_ml=bolus_ml,
+        hour1_bundle_required=sepsis_alert or req.serum_lactate_mmol_l >= 4.0,
+        hour1_bundle_steps=bundle_steps,
+        bundle_compliance_percent=compliance_pct,
+        clinical_summary=summary,
+    )
+
+
+# ---------------------------------------------------------------------------
+# v3.0 Strict HL7 FHIR R4 Bundle Validator & Deterministic Auto-Repair
+# ---------------------------------------------------------------------------
+
+_VALID_BUNDLE_TYPES = {
+    "document",
+    "message",
+    "transaction",
+    "transaction-response",
+    "batch",
+    "batch-response",
+    "history",
+    "searchset",
+    "collection",
+}
+_VALID_OBS_STATUS = {
+    "registered",
+    "preliminary",
+    "final",
+    "amended",
+    "corrected",
+    "cancelled",
+    "entered-in-error",
+    "unknown",
+}
+_VALID_MEDREQ_STATUS = {
+    "active",
+    "on-hold",
+    "cancelled",
+    "completed",
+    "entered-in-error",
+    "stopped",
+    "draft",
+    "unknown",
+}
+_VALID_MEDREQ_INTENT = {
+    "proposal",
+    "plan",
+    "order",
+    "original-order",
+    "reflex-order",
+    "filler-order",
+    "instance-order",
+    "option",
+}
+_VALID_GENDERS = {"male", "female", "other", "unknown"}
+
+
+def _coding0(concept: Any) -> dict[str, Any] | None:
+    if not isinstance(concept, dict):
+        return None
+    coding = concept.get("coding")
+    if not isinstance(coding, list) or not coding or not isinstance(coding[0], dict):
+        return None
+    return coding[0]
+
+
+def _is_snomed_survey_obs(res: dict[str, Any]) -> bool:
+    c0 = _coding0(res.get("code"))
+    if not c0 or c0.get("system") != SNOMED_SYSTEM:
+        return False
+    cat = res.get("category")
+    if isinstance(cat, list) and cat:
+        cat_c0 = _coding0(cat[0])
+        if cat_c0 and cat_c0.get("code") == "survey":
+            return True
+    return c0.get("code") == "1104051000000101"
+
+
+def _repair_fhir_bundle_dict(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    repaired = copy.deepcopy(raw)
+    fixes: list[str] = []
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if repaired.get("resourceType") != "Bundle":
+        fixes.append(
+            f"Bundle.resourceType: '{repaired.get('resourceType')}' -> 'Bundle'"
+        )
+        repaired["resourceType"] = "Bundle"
+
+    if not isinstance(repaired.get("id"), str) or not repaired["id"].strip():
+        repaired["id"] = "medcore-bundle-repaired"
+        fixes.append("Bundle.id assigned -> 'medcore-bundle-repaired'")
+
+    if repaired.get("type") not in _VALID_BUNDLE_TYPES:
+        fixes.append(f"Bundle.type: '{repaired.get('type')}' -> 'collection'")
+        repaired["type"] = "collection"
+
+    if not isinstance(repaired.get("timestamp"), str) or not repaired["timestamp"].strip():
+        repaired["timestamp"] = now_iso
+        fixes.append("Bundle.timestamp populated with UTC ISO-8601 instant")
+
+    meta = repaired.get("meta") if isinstance(repaired.get("meta"), dict) else {}
+    profiles = list(meta.get("profile")) if isinstance(meta.get("profile"), list) else []
+    if "http://hl7.org/fhir/StructureDefinition/Bundle" not in profiles:
+        profiles.append("http://hl7.org/fhir/StructureDefinition/Bundle")
+        fixes.append("Bundle.meta.profile restored canonical HL7 R4 Bundle URL")
+    meta["profile"] = profiles
+    meta.setdefault("lastUpdated", now_iso)
+    repaired["meta"] = meta
+
+    raw_entries = repaired.get("entry")
+    entries: list[dict[str, Any]] = (
+        [e for e in raw_entries if isinstance(e, dict)]
+        if isinstance(raw_entries, list)
+        else []
+    )
+
+    pat_entry = next(
+        (
+            e
+            for e in entries
+            if isinstance(e.get("resource"), dict)
+            and e["resource"].get("resourceType") == "Patient"
+        ),
+        None,
+    )
+    if pat_entry is None:
+        pat_entry = {
+            "fullUrl": f"{BASE_FHIR_URN}/Patient/pat-repaired-001",
+            "resource": {
+                "resourceType": "Patient",
+                "id": "pat-repaired-001",
+                "active": True,
+                "name": [{"use": "official", "text": "Repaired Inpatient"}],
+                "gender": "unknown",
+            },
+        }
+        entries.insert(0, pat_entry)
+        fixes.append("Inserted missing Patient resource ('Patient/pat-repaired-001')")
+
+    pat_res = pat_entry["resource"]
+    if not isinstance(pat_res.get("id"), str) or not pat_res["id"].strip():
+        pat_res["id"] = "pat-repaired-001"
+        fixes.append("Patient.id restored -> 'pat-repaired-001'")
+    canonical_pat_ref = f"Patient/{pat_res['id']}"
+
+    if pat_res.get("gender") not in _VALID_GENDERS:
+        pat_res["gender"] = "unknown"
+        fixes.append("Patient.gender normalized -> 'unknown'")
+    if not isinstance(pat_res.get("name"), list) or not pat_res["name"]:
+        pat_res["name"] = [{"use": "official", "text": "Clinical Inpatient"}]
+        fixes.append("Patient.name populated")
+
+    enc_entry = next(
+        (
+            e
+            for e in entries
+            if isinstance(e.get("resource"), dict)
+            and e["resource"].get("resourceType") == "Encounter"
+        ),
+        None,
+    )
+    canonical_enc_ref: str | None = None
+    if enc_entry is not None:
+        enc_res = enc_entry["resource"]
+        if not isinstance(enc_res.get("id"), str) or not enc_res["id"].strip():
+            enc_res["id"] = "enc-repaired-001"
+            fixes.append("Encounter.id restored -> 'enc-repaired-001'")
+        canonical_enc_ref = f"Encounter/{enc_res['id']}"
+
+    defined_refs: set[str] = set()
+    for idx, entry in enumerate(entries):
+        res = entry.get("resource")
+        if not isinstance(res, dict):
+            continue
+        r_type = res.get("resourceType")
+        if not isinstance(r_type, str) or not r_type.strip():
+            r_type = "Observation"
+            res["resourceType"] = r_type
+            fixes.append(f"Bundle.entry[{idx}].resource.resourceType -> 'Observation'")
+        r_id = res.get("id")
+        if not isinstance(r_id, str) or not r_id.strip():
+            r_id = f"{r_type.lower()}-repaired-{idx + 1}"
+            res["id"] = r_id
+            fixes.append(f"Bundle.entry[{idx}].resource.id -> '{r_id}'")
+        defined_refs.add(f"{r_type}/{r_id}")
+
+        full_url = entry.get("fullUrl")
+        if not isinstance(full_url, str) or not full_url.startswith(
+            ("https://", "http://", "urn:uuid:")
+        ):
+            entry["fullUrl"] = f"{BASE_FHIR_URN}/{r_type}/{r_id}"
+            fixes.append(f"Bundle.entry[{idx}].fullUrl normalized")
+
+        if r_type == "Observation":
+            if res.get("status") not in _VALID_OBS_STATUS:
+                fixes.append(f"Observation/{r_id}.status -> 'final'")
+                res["status"] = "final"
+            if not _is_snomed_survey_obs(res):
+                code_obj = res.get("code") if isinstance(res.get("code"), dict) else {}
+                codings = code_obj.get("coding")
+                if not isinstance(codings, list) or not codings or not isinstance(codings[0], dict):
+                    codings = [{"system": LOINC_SYSTEM, "code": "8867-4", "display": "Heart rate"}]
+                    fixes.append(f"Observation/{r_id}.code.coding[0] restored LOINC coding")
+                else:
+                    if codings[0].get("system") != LOINC_SYSTEM:
+                        fixes.append(
+                            f"Observation/{r_id}.code.coding[0].system -> '{LOINC_SYSTEM}'"
+                        )
+                        codings[0]["system"] = LOINC_SYSTEM
+                    if not isinstance(codings[0].get("code"), str) or not codings[0]["code"].strip():
+                        codings[0]["code"] = "8867-4"
+                        fixes.append(f"Observation/{r_id}.code.coding[0].code -> '8867-4'")
+                code_obj["coding"] = codings
+                res["code"] = code_obj
+            if not isinstance(res.get("effectiveDateTime"), str) or not res["effectiveDateTime"].strip():
+                res["effectiveDateTime"] = now_iso
+                fixes.append(f"Observation/{r_id}.effectiveDateTime populated")
+            if not isinstance(res.get("subject"), dict) or not res["subject"].get("reference"):
+                res["subject"] = {"reference": canonical_pat_ref}
+                fixes.append(f"Observation/{r_id}.subject.reference -> '{canonical_pat_ref}'")
+
+        if r_type == "MedicationRequest":
+            if res.get("status") not in _VALID_MEDREQ_STATUS:
+                fixes.append(f"MedicationRequest/{r_id}.status -> 'active'")
+                res["status"] = "active"
+            if res.get("intent") not in _VALID_MEDREQ_INTENT:
+                fixes.append(f"MedicationRequest/{r_id}.intent -> 'order'")
+                res["intent"] = "order"
+            med_concept = (
+                res.get("medicationCodeableConcept")
+                if isinstance(res.get("medicationCodeableConcept"), dict)
+                else {}
+            )
+            med_codings = med_concept.get("coding")
+            if not isinstance(med_codings, list) or not med_codings or not isinstance(med_codings[0], dict):
+                med_codings = [{"system": RXNORM_SYSTEM, "code": "161", "display": "Acetaminophen"}]
+                fixes.append(f"MedicationRequest/{r_id} restored RxNorm coding")
+            elif med_codings[0].get("system") != RXNORM_SYSTEM:
+                med_codings[0]["system"] = RXNORM_SYSTEM
+                fixes.append(
+                    f"MedicationRequest/{r_id}.medicationCodeableConcept.coding[0].system -> '{RXNORM_SYSTEM}'"
+                )
+            med_concept["coding"] = med_codings
+            res["medicationCodeableConcept"] = med_concept
+            if not isinstance(res.get("subject"), dict) or not res["subject"].get("reference"):
+                res["subject"] = {"reference": canonical_pat_ref}
+                fixes.append(f"MedicationRequest/{r_id}.subject.reference -> '{canonical_pat_ref}'")
+
+    # Repair internal references
+    for entry in entries:
+        res = entry.get("resource")
+        if not isinstance(res, dict):
+            continue
+        r_label = f"{res.get('resourceType')}/{res.get('id')}"
+        for field in ("subject", "patient"):
+            ref_obj = res.get(field)
+            if isinstance(ref_obj, dict) and isinstance(ref_obj.get("reference"), str):
+                if ref_obj["reference"] not in defined_refs:
+                    fixes.append(
+                        f"{r_label}.{field}.reference: '{ref_obj['reference']}' -> '{canonical_pat_ref}'"
+                    )
+                    ref_obj["reference"] = canonical_pat_ref
+        enc_obj = res.get("encounter")
+        if isinstance(enc_obj, dict) and isinstance(enc_obj.get("reference"), str):
+            if enc_obj["reference"] not in defined_refs:
+                if canonical_enc_ref:
+                    fixes.append(
+                        f"{r_label}.encounter.reference: '{enc_obj['reference']}' -> '{canonical_enc_ref}'"
+                    )
+                    enc_obj["reference"] = canonical_enc_ref
+                else:
+                    del res["encounter"]
+                    fixes.append(f"{r_label}.encounter removed unresolvable reference")
+
+    repaired["entry"] = entries
+    return repaired, fixes
+
+
+def validate_fhir_r4_bundle_strict(
+    bundle_input: dict[str, Any], *, auto_repair: bool = False
+) -> FhirValidateResponse:
+    """Strict HL7 FHIR R4 structural, LOINC/RxNorm coding & referential integrity validator."""
+    issues: list[FhirDiagnosticIssueModel] = []
+    resource_counts: dict[str, int] = {}
+
+    def add_issue(
+        severity: str, code: str, fhir_path: str, message: str, suggested_fix: str
+    ) -> None:
+        issues.append(
+            FhirDiagnosticIssueModel(
+                severity=severity,  # type: ignore[arg-type]
+                code=code,
+                fhir_path=fhir_path,
+                message=message,
+                suggested_fix=suggested_fix,
+            )
+        )
+
+    if bundle_input.get("resourceType") != "Bundle":
+        add_issue(
+            "error",
+            "invalid-resource-type",
+            "Bundle.resourceType",
+            f"Root resourceType must be 'Bundle', found '{bundle_input.get('resourceType')}'.",
+            "Set root resourceType to 'Bundle'.",
+        )
+
+    if not isinstance(bundle_input.get("id"), str) or not bundle_input["id"].strip():
+        add_issue(
+            "error",
+            "missing-bundle-id",
+            "Bundle.id",
+            "Bundle.id must be a non-empty string.",
+            "Assign a canonical Bundle.id.",
+        )
+
+    if bundle_input.get("type") not in _VALID_BUNDLE_TYPES:
+        add_issue(
+            "error",
+            "invalid-bundle-type",
+            "Bundle.type",
+            f"Invalid Bundle.type '{bundle_input.get('type')}'.",
+            "Set Bundle.type to 'collection'.",
+        )
+
+    if not isinstance(bundle_input.get("timestamp"), str) or not bundle_input["timestamp"].strip():
+        add_issue(
+            "warning",
+            "missing-timestamp",
+            "Bundle.timestamp",
+            "Bundle.timestamp is recommended for clinical provenance.",
+            "Populate Bundle.timestamp with UTC ISO-8601 instant.",
+        )
+
+    meta = bundle_input.get("meta")
+    profiles = meta.get("profile") if isinstance(meta, dict) else None
+    if not isinstance(profiles, list) or "http://hl7.org/fhir/StructureDefinition/Bundle" not in profiles:
+        add_issue(
+            "warning",
+            "missing-profile",
+            "Bundle.meta.profile",
+            "Missing canonical HL7 FHIR R4 Bundle StructureDefinition profile URL.",
+            "Include 'http://hl7.org/fhir/StructureDefinition/Bundle' in Bundle.meta.profile.",
+        )
+
+    entries = bundle_input.get("entry")
+    if not isinstance(entries, list) or len(entries) == 0:
+        add_issue(
+            "error",
+            "empty-entries",
+            "Bundle.entry",
+            "Bundle.entry must be a non-empty list of FHIR resources.",
+            "Add at least one Patient resource entry.",
+        )
+        entries = []
+
+    defined_refs: set[str] = set()
+    for idx, entry in enumerate(entries):
+        base_path = f"Bundle.entry[{idx}]"
+        if not isinstance(entry, dict):
+            add_issue(
+                "error",
+                "invalid-entry",
+                base_path,
+                "Bundle entry must be a JSON object.",
+                "Provide a valid { fullUrl, resource } object.",
+            )
+            continue
+
+        full_url = entry.get("fullUrl")
+        if not isinstance(full_url, str) or not full_url.startswith(
+            ("https://", "http://", "urn:uuid:")
+        ):
+            add_issue(
+                "warning",
+                "invalid-full-url",
+                f"{base_path}.fullUrl",
+                f"Entry fullUrl '{full_url}' should be an absolute URI or urn:uuid.",
+                "Normalize fullUrl to https://medcore-ehr.local/fhir/{resourceType}/{id}.",
+            )
+
+        res = entry.get("resource")
+        if not isinstance(res, dict):
+            add_issue(
+                "error",
+                "missing-resource",
+                f"{base_path}.resource",
+                "Bundle entry missing resource object.",
+                "Include a valid FHIR R4 resource object.",
+            )
+            continue
+
+        r_type = res.get("resourceType") if isinstance(res.get("resourceType"), str) else ""
+        r_id = res.get("id") if isinstance(res.get("id"), str) else ""
+
+        if not r_type.strip():
+            add_issue(
+                "error",
+                "missing-resource-type",
+                f"{base_path}.resource.resourceType",
+                "Resource missing required resourceType.",
+                "Set a valid FHIR R4 resourceType.",
+            )
+        else:
+            resource_counts[r_type] = resource_counts.get(r_type, 0) + 1
+
+        if not r_id.strip():
+            add_issue(
+                "error",
+                "missing-resource-id",
+                f"{base_path}.resource.id",
+                f"{r_type or 'Resource'} missing required non-empty 'id'.",
+                "Assign a non-empty logical resource id.",
+            )
+        elif r_type.strip():
+            defined_refs.add(f"{r_type}/{r_id}")
+
+    if entries and not resource_counts.get("Patient"):
+        add_issue(
+            "error",
+            "missing-patient-resource",
+            "Bundle.entry.resource.ofType(Patient)",
+            "Clinical Bundle must contain at least one Patient resource.",
+            "Include a FHIR R4 Patient resource.",
+        )
+
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not isinstance(entry.get("resource"), dict):
+            continue
+        res = entry["resource"]
+        r_type = res.get("resourceType") if isinstance(res.get("resourceType"), str) else ""
+        r_path = f"Bundle.entry[{idx}].resource"
+
+        if r_type == "Patient":
+            if res.get("gender") not in _VALID_GENDERS:
+                add_issue(
+                    "warning",
+                    "invalid-patient-gender",
+                    f"{r_path}.gender",
+                    f"Patient.gender '{res.get('gender')}' should be male | female | other | unknown.",
+                    "Normalize Patient.gender.",
+                )
+
+        elif r_type == "Observation":
+            if res.get("status") not in _VALID_OBS_STATUS:
+                add_issue(
+                    "error",
+                    "invalid-observation-status",
+                    f"{r_path}.status",
+                    f"Invalid Observation.status '{res.get('status')}'.",
+                    "Set Observation.status to 'final'.",
+                )
+            c0 = _coding0(res.get("code"))
+            if c0 is None:
+                add_issue(
+                    "error",
+                    "missing-observation-coding",
+                    f"{r_path}.code.coding[0]",
+                    "Observation.code.coding[0] is required.",
+                    "Provide a LOINC coding object.",
+                )
+            else:
+                if not _is_snomed_survey_obs(res) and c0.get("system") != LOINC_SYSTEM:
+                    add_issue(
+                        "error",
+                        "invalid-loinc-system",
+                        f"{r_path}.code.coding[0].system",
+                        f"Observation.code.coding[0].system must be '{LOINC_SYSTEM}', found '{c0.get('system')}'.",
+                        f"Set system to '{LOINC_SYSTEM}'.",
+                    )
+                if not isinstance(c0.get("code"), str) or not c0["code"].strip():
+                    add_issue(
+                        "error",
+                        "missing-loinc-code",
+                        f"{r_path}.code.coding[0].code",
+                        "Observation.code.coding[0].code must be non-empty.",
+                        "Assign a valid LOINC code.",
+                    )
+            if not isinstance(res.get("effectiveDateTime"), str) or not res["effectiveDateTime"].strip():
+                add_issue(
+                    "warning",
+                    "missing-effective-datetime",
+                    f"{r_path}.effectiveDateTime",
+                    "Observation.effectiveDateTime is missing.",
+                    "Populate effectiveDateTime with UTC ISO-8601 timestamp.",
+                )
+            subj = res.get("subject")
+            if not isinstance(subj, dict) or not isinstance(subj.get("reference"), str) or not subj["reference"].strip():
+                add_issue(
+                    "error",
+                    "missing-subject-reference",
+                    f"{r_path}.subject.reference",
+                    "Observation.subject.reference is required.",
+                    "Link subject.reference to Patient/{id}.",
+                )
+
+        elif r_type == "MedicationRequest":
+            if res.get("status") not in _VALID_MEDREQ_STATUS:
+                add_issue(
+                    "error",
+                    "invalid-medication-request-status",
+                    f"{r_path}.status",
+                    f"Invalid MedicationRequest.status '{res.get('status')}'.",
+                    "Set MedicationRequest.status to 'active'.",
+                )
+            if res.get("intent") not in _VALID_MEDREQ_INTENT:
+                add_issue(
+                    "error",
+                    "invalid-medication-request-intent",
+                    f"{r_path}.intent",
+                    f"Invalid MedicationRequest.intent '{res.get('intent')}'.",
+                    "Set MedicationRequest.intent to 'order'.",
+                )
+            mc0 = _coding0(res.get("medicationCodeableConcept"))
+            if mc0 is None or mc0.get("system") != RXNORM_SYSTEM:
+                add_issue(
+                    "error",
+                    "invalid-rxnorm-system",
+                    f"{r_path}.medicationCodeableConcept.coding[0].system",
+                    f"MedicationRequest coding system must be '{RXNORM_SYSTEM}', found '{mc0.get('system') if mc0 else None}'.",
+                    f"Set system to '{RXNORM_SYSTEM}'.",
+                )
+
+        # Referential integrity
+        for field in ("subject", "patient", "encounter"):
+            ref_obj = res.get(field)
+            if isinstance(ref_obj, dict) and isinstance(ref_obj.get("reference"), str) and ref_obj["reference"].strip():
+                if ref_obj["reference"] not in defined_refs:
+                    add_issue(
+                        "error",
+                        "broken-reference",
+                        f"{r_path}.{field}.reference",
+                        f"Broken reference '{ref_obj['reference']}' does not resolve in Bundle.",
+                        f"Update {field}.reference to a valid in-bundle resource.",
+                    )
+
+    error_count = sum(1 for i in issues if i.severity == "error")
+    warning_count = sum(1 for i in issues if i.severity == "warning")
+
+    repaired_bundle: dict[str, Any] | None = None
+    applied_fixes: list[str] = []
+    if auto_repair and (error_count > 0 or warning_count > 0):
+        repaired_bundle, applied_fixes = _repair_fhir_bundle_dict(bundle_input)
+
+    return FhirValidateResponse(
+        valid=error_count == 0,
+        error_count=error_count,
+        warning_count=warning_count,
+        checked_resource_count=len(entries),
+        resource_counts=resource_counts,
+        issues=issues,
+        repaired_bundle=repaired_bundle,
+        applied_fixes=applied_fixes,
+    )

@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import type {
-  LabTrendSeries,
   News2Assessment,
   PatientRecord,
   RenalFunctionAssessment,
@@ -10,9 +9,11 @@ import type { ClinicalCopy } from '../i18n/translations';
 import {
   AlertTriangleIcon,
   ClipboardFileIcon,
-  DownloadIcon,
   ShieldCheckIcon,
 } from './Icons';
+
+const SepsisStewardshipPanel = lazy(() => import('./SepsisStewardshipPanel'));
+const LabTrends72hPanel = lazy(() => import('./LabTrends72hPanel'));
 
 interface ClinicalChartPanelProps {
   patient: PatientRecord;
@@ -22,118 +23,6 @@ interface ClinicalChartPanelProps {
   onExportCsv: () => void;
   copy: ClinicalCopy;
   darkMode: boolean;
-}
-
-function LabSparkline({
-  series,
-  darkMode,
-  refLabel,
-}: {
-  series: LabTrendSeries;
-  darkMode: boolean;
-  refLabel: string;
-}) {
-  const values = series.points.map((p) => p.value);
-  const latest = values[values.length - 1];
-  const prev = values.length > 1 ? values[values.length - 2] : latest;
-  const isOutOfRange = latest < series.referenceLow || latest > series.referenceHigh;
-  const delta = Math.round((latest - prev) * 100) / 100;
-
-  const minVal = Math.min(...values, series.referenceLow);
-  const maxVal = Math.max(...values, series.referenceHigh);
-  const span = Math.max(0.001, maxVal - minVal);
-  const padMin = minVal - span * 0.12;
-  const padMax = maxVal + span * 0.12;
-  const padSpan = padMax - padMin;
-
-  const width = 180;
-  const height = 46;
-  const xStep = values.length > 1 ? (width - 16) / (values.length - 1) : 0;
-
-  const toY = (v: number) => height - 6 - ((v - padMin) / padSpan) * (height - 12);
-  const pointsStr = values
-    .map((v, idx) => `${8 + idx * xStep},${toY(v).toFixed(1)}`)
-    .join(' ');
-
-  const refTopY = toY(series.referenceHigh);
-  const refBottomY = toY(series.referenceLow);
-  const refHeight = Math.max(2, refBottomY - refTopY);
-
-  const strokeColor = isOutOfRange ? '#E11D48' : '#059669';
-
-  return (
-    <div
-      className={`rounded-lg border p-3 flex flex-col justify-between ${
-        darkMode
-          ? 'bg-[#0D1627] border-slate-800'
-          : 'bg-slate-50/75 border-slate-200'
-      }`}
-    >
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-xs font-semibold truncate">{series.name}</div>
-          <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-            LOINC {series.loincCode}
-          </div>
-        </div>
-        <div className="text-right shrink-0">
-          <div
-            className={`font-mono text-sm font-bold leading-tight ${
-              isOutOfRange
-                ? 'text-[#E11D48]'
-                : 'text-[#059669] dark:text-emerald-400'
-            }`}
-          >
-            {latest} <span className="text-[10px] font-medium">{series.unit}</span>
-          </div>
-          <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
-            {delta > 0 ? `+${delta}` : delta === 0 ? '0.0' : `${delta}`}
-          </div>
-        </div>
-      </div>
-
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-12 mt-1.5 overflow-visible"
-        role="img"
-        aria-label={`${series.name} trend sparkline`}
-      >
-        {/* Reference Normal Band */}
-        <rect
-          x={4}
-          y={refTopY}
-          width={width - 8}
-          height={refHeight}
-          rx={2}
-          fill={darkMode ? 'rgba(16, 185, 129, 0.14)' : 'rgba(5, 150, 105, 0.11)'}
-        />
-        <polyline
-          fill="none"
-          stroke={strokeColor}
-          strokeWidth={2}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          points={pointsStr}
-        />
-        {values.map((v, idx) => (
-          <circle
-            key={series.points[idx].timestamp}
-            cx={8 + idx * xStep}
-            cy={toY(v)}
-            r={idx === values.length - 1 ? 3.2 : 2.1}
-            fill={strokeColor}
-          />
-        ))}
-      </svg>
-
-      <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-1">
-        <span>
-          {refLabel}: {series.referenceLow}–{series.referenceHigh}
-        </span>
-        <span>{series.points[series.points.length - 1]?.label}</span>
-      </div>
-    </div>
-  );
 }
 
 export function ClinicalChartPanel({
@@ -415,38 +304,32 @@ export function ClinicalChartPanel({
         </div>
       </section>
 
-      {/* Lab Trend Sparklines */}
-      <section className={`rounded-xl border shadow-xs p-4 ${cardBg}`}>
-        <div className="flex items-center justify-between gap-2 mb-3">
-          <h3 className="text-sm font-semibold tracking-tight">
-            {copy.labTrendsTitle}
-          </h3>
-          <button
-            type="button"
-            data-testid="export-csv-btn"
-            onClick={onExportCsv}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-              darkMode
-                ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <DownloadIcon className="w-3.5 h-3.5 text-[#0369A1] dark:text-sky-400" />
-            {copy.exportCsv}
-          </button>
-        </div>
+      {/* Lazy-Loaded Sepsis-3 Early-Warning & SSC Hour-1 Bundle Workbench */}
+      <Suspense
+        fallback={
+          <div className={`rounded-xl border p-4 font-mono text-xs ${cardBg}`}>
+            Loading Sepsis-3 &amp; Hour-1 Bundle Workbench...
+          </div>
+        }
+      >
+        <SepsisStewardshipPanel patient={patient} copy={copy} darkMode={darkMode} />
+      </Suspense>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {patient.labTrends.map((series) => (
-            <LabSparkline
-              key={series.id}
-              series={series}
-              darkMode={darkMode}
-              refLabel={copy.refRange}
-            />
-          ))}
-        </div>
-      </section>
+      {/* Lazy-Loaded 72-Hour Longitudinal ICU Biomarker Sparklines */}
+      <Suspense
+        fallback={
+          <div className={`rounded-xl border p-4 font-mono text-xs ${cardBg}`}>
+            Loading 72-Hour ICU Biomarker Trends...
+          </div>
+        }
+      >
+        <LabTrends72hPanel
+          patient={patient}
+          onExportCsv={onExportCsv}
+          copy={copy}
+          darkMode={darkMode}
+        />
+      </Suspense>
 
       {/* Structured SOAP Clinical Note */}
       <section className={`rounded-xl border shadow-xs p-4 ${cardBg}`}>

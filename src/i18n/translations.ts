@@ -145,6 +145,32 @@ export interface ClinicalCopy {
   rxHeaderDept: string;
   rxDocumentTitle: string;
   rxSignatureLabel: string;
+  // v3.0 Sepsis-3 & Hour-1 Bundle
+  sepsisTitle: string;
+  sepsisSubtitle: string;
+  sepsisAlertBadge: string;
+  septicShockBadge: string;
+  sepsisClearBadge: string;
+  hour1BundleTitle: string;
+  hour1Compliance: string;
+  sepsisResetBtn: string;
+  // v3.0 72h Longitudinal Lab Sparklines
+  lab72hTitle: string;
+  lab72hSubtitle: string;
+  normalBandLabel: string;
+  criticalZoneLabel: string;
+  hoverInspectHint: string;
+  // v3.0 Interactive FHIR R4 Validator & Auto-Fixer
+  fhirValidatorBtn: string;
+  fhirValidatorTitle: string;
+  fhirValidatorSubtitle: string;
+  loadValidPreset: string;
+  loadInvalidPreset: string;
+  autoRepairBtn: string;
+  fhirDiagnosticsTitle: string;
+  fhirValidBanner: string;
+  fhirInvalidBanner: string;
+  appliedFixesTitle: string;
 }
 
 export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
@@ -284,6 +310,29 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     rxHeaderDept: 'Department of Acute Care, Cardiology & Clinical Pharmacology',
     rxDocumentTitle: 'ELECTRONIC MEDICATION PRESCRIPTION & CLINICAL SUMMARY',
     rxSignatureLabel: 'Electronically Verified & Signed By',
+    sepsisTitle: 'Sepsis-3 Early-Warning & Hour-1 Clinical Bundle',
+    sepsisSubtitle: 'Live qSOFA (0-3), 6-Organ SOFA (0-24) & Surviving Sepsis Campaign Hour-1 Tracker',
+    sepsisAlertBadge: 'SEPSIS-3 ALERT',
+    septicShockBadge: 'SEPTIC SHOCK ALERT',
+    sepsisClearBadge: 'SEPSIS-3 CLEAR',
+    hour1BundleTitle: 'Surviving Sepsis Campaign Hour-1 Bundle',
+    hour1Compliance: 'Hour-1 Compliance',
+    sepsisResetBtn: 'Reset Baseline',
+    lab72hTitle: '72-Hour Longitudinal ICU Biomarker Trends',
+    lab72hSubtitle: 'Interactive 72h SVG sparklines with normal reference bands, critical-high zones & velocity deltas',
+    normalBandLabel: 'Normal Ref Band',
+    criticalZoneLabel: 'Critical-High Zone',
+    hoverInspectHint: 'Hover or tap any point to inspect timestamp',
+    fhirValidatorBtn: 'FHIR Validator',
+    fhirValidatorTitle: 'Interactive HL7 FHIR R4 Bundle Validator & Auto-Repair',
+    fhirValidatorSubtitle: 'Live FHIRPath schema, LOINC/RxNorm coding & referential integrity workbench',
+    loadValidPreset: 'Load Valid Bundle',
+    loadInvalidPreset: 'Load Invalid Demo (5 Errors)',
+    autoRepairBtn: '1-Click Auto-Repair Invalid FHIR Bundle',
+    fhirDiagnosticsTitle: 'FHIRPath Diagnostics',
+    fhirValidBanner: '100% VALID HL7 FHIR R4 BUNDLE',
+    fhirInvalidBanner: 'SCHEMA / INTEGRITY VIOLATIONS DETECTED',
+    appliedFixesTitle: 'Auto-Repair Audit Trail',
   },
   vi: {
     appName: 'MedCore EHR',
@@ -421,5 +470,28 @@ export const TRANSLATIONS: Record<Locale, ClinicalCopy> = {
     rxHeaderDept: 'Khoa Hồi Sức Tích Cực, Tim Mạch & Dược Lâm Sàng',
     rxDocumentTitle: 'ĐƠN THUỐC ĐIỆN TỬ & TÓM TẮT Y LỆNH LÂM SÀNG',
     rxSignatureLabel: 'Xác Thực & Ký Số Lâm Sàng Bởi',
+    sepsisTitle: 'Cảnh Báo Sớm Nhiễm Khuẩn Huyết Sepsis-3 & Gói Giờ Đầu (Hour-1)',
+    sepsisSubtitle: 'Tính toán qSOFA (0-3), SOFA 6 cơ quan (0-24) & Theo dõi phác đồ SSC Hour-1',
+    sepsisAlertBadge: 'CẢNH BÁO SEPSIS-3',
+    septicShockBadge: 'CẢNH BÁO SỐC NHIỄM KHUẨN',
+    sepsisClearBadge: 'SEPSIS-3 ỔN ĐỊNH',
+    hour1BundleTitle: 'Gói Can Thiệp Giờ Đầu Surviving Sepsis (Hour-1 Bundle)',
+    hour1Compliance: 'Tuân Thủ Hour-1',
+    sepsisResetBtn: 'Khôi Phục Gốc',
+    lab72hTitle: 'Diễn Tiến 4 Chỉ Số Sinh Hóa ICU Trong 72 Giờ',
+    lab72hSubtitle: 'Biểu đồ SVG 72h với dải tham chiếu chuẩn, vùng nguy kịch & vận tốc biến thiên',
+    normalBandLabel: 'Dải Tham Chiếu Chuẩn',
+    criticalZoneLabel: 'Vùng Nguy Kịch Cao',
+    hoverInspectHint: 'Di chuột hoặc chạm vào từng điểm để xem chi tiết',
+    fhirValidatorBtn: 'Kiểm Định FHIR',
+    fhirValidatorTitle: 'Trình Kiểm Định & Tự Động Sửa Lỗi HL7 FHIR R4 Bundle',
+    fhirValidatorSubtitle: 'Kiểm tra cấu trúc FHIRPath, mã LOINC/RxNorm & toàn vẹn tham chiếu thời gian thực',
+    loadValidPreset: 'Nạp Bundle Hợp Lệ',
+    loadInvalidPreset: 'Nạp Bundle Lỗi (5 Lỗi)',
+    autoRepairBtn: 'Tự Động Sửa Lỗi FHIR Bundle (1-Click)',
+    fhirDiagnosticsTitle: 'Chẩn Đoán Lỗi FHIRPath',
+    fhirValidBanner: 'HỢP LỆ 100% CHUẨN HL7 FHIR R4',
+    fhirInvalidBanner: 'PHÁT HIỆN VI PHẠM SCHEMA / THAM CHIẾU',
+    appliedFixesTitle: 'Nhật Ký Sửa Lỗi Tự Động',
   },
 };

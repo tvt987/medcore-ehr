@@ -244,3 +244,125 @@ class FhirBundleResponse(BaseModel):
     timestamp: str
     total: int | None = None
     entry: list[dict[str, Any]]
+
+
+# ---------------------------------------------------------------------------
+# v3.0 Sepsis-3 Early-Warning & Hour-1 Bundle Models
+# ---------------------------------------------------------------------------
+
+VasopressorTier = Literal[
+    "none",
+    "dopamine_low_or_dobutamine",
+    "dopamine_mid_or_epi_norepi_low",
+    "dopamine_high_or_epi_norepi_high",
+]
+
+SepsisMortalityTier = Literal["low", "moderate", "high", "critical", "extreme"]
+
+
+class SepsisAssessmentRequest(BaseModel):
+    respiration_rate: float = Field(..., ge=4, le=60, description="Breaths per minute")
+    systolic_bp: float = Field(..., ge=40, le=280, description="Systolic BP in mmHg")
+    diastolic_bp: float = Field(70.0, ge=20, le=180, description="Diastolic BP in mmHg")
+    map_mmhg: float | None = Field(
+        default=None, ge=25, le=200, description="Optional direct MAP override in mmHg"
+    )
+    gcs: int = Field(15, ge=3, le=15, description="Glasgow Coma Scale (3-15)")
+    pao2_fio2_ratio: float = Field(
+        420.0, ge=20, le=700, description="PaO2/FiO2 oxygenation ratio (mmHg)"
+    )
+    on_respiratory_support: bool = Field(
+        True, description="True if receiving mechanical/non-invasive respiratory support"
+    )
+    platelets_k_ul: float = Field(
+        220.0, ge=1, le=1500, description="Platelet count (x10^3/uL)"
+    )
+    bilirubin_mg_dl: float = Field(
+        0.8, ge=0.1, le=40.0, description="Total bilirubin (mg/dL)"
+    )
+    vasopressor: VasopressorTier = Field(
+        "none", description="Cardiovascular vasopressor requirement tier"
+    )
+    creatinine_mg_dl: float = Field(
+        0.9, ge=0.1, le=25.0, description="Serum creatinine (mg/dL)"
+    )
+    urine_output_ml_day: float | None = Field(
+        default=None, ge=0, le=10000, description="Optional 24h urine output (mL/day)"
+    )
+    serum_lactate_mmol_l: float = Field(
+        1.2, ge=0.1, le=30.0, description="Serum lactate (mmol/L)"
+    )
+    weight_kg: float = Field(70.0, gt=0, le=350, description="Weight in kg for 30 mL/kg bolus")
+    baseline_sofa: int = Field(0, ge=0, le=24, description="Pre-illness baseline SOFA score")
+    completed_bundle_steps: list[str] = Field(
+        default_factory=list,
+        description="IDs of completed SSC Hour-1 Bundle steps",
+    )
+
+
+class QsofaCriteriaModel(BaseModel):
+    tachypnea_rr_ge_22: bool
+    hypotension_sbp_le_100: bool
+    altered_mentation_gcs_lt_15: bool
+
+
+class SofaBreakdownModel(BaseModel):
+    respiration: int = Field(..., ge=0, le=4)
+    coagulation: int = Field(..., ge=0, le=4)
+    liver: int = Field(..., ge=0, le=4)
+    cardiovascular: int = Field(..., ge=0, le=4)
+    cns: int = Field(..., ge=0, le=4)
+    renal: int = Field(..., ge=0, le=4)
+
+
+class Hour1BundleStepModel(BaseModel):
+    id: str
+    order: int
+    title: str
+    detail: str
+    required_now: bool
+    completed: bool
+
+
+class SepsisAssessmentResponse(BaseModel):
+    qsofa_score: int = Field(..., ge=0, le=3)
+    qsofa_criteria: QsofaCriteriaModel
+    qsofa_positive: bool
+    sofa_total: int = Field(..., ge=0, le=24)
+    baseline_sofa: int = Field(..., ge=0, le=24)
+    sofa_delta: int = Field(..., ge=0, le=24)
+    sofa_breakdown: SofaBreakdownModel
+    map_mmhg: int
+    sepsis_alert: bool
+    septic_shock_alert: bool
+    mortality_risk_tier: SepsisMortalityTier
+    estimated_mortality_range: str
+    crystalloid_bolus_ml: int
+    hour1_bundle_required: bool
+    hour1_bundle_steps: list[Hour1BundleStepModel]
+    bundle_compliance_percent: int = Field(..., ge=0, le=100)
+    clinical_summary: str
+
+
+# ---------------------------------------------------------------------------
+# v3.0 Strict HL7 FHIR R4 Validator & Auto-Repair Models
+# ---------------------------------------------------------------------------
+
+
+class FhirDiagnosticIssueModel(BaseModel):
+    severity: Literal["error", "warning"]
+    code: str
+    fhir_path: str
+    message: str
+    suggested_fix: str
+
+
+class FhirValidateResponse(BaseModel):
+    valid: bool
+    error_count: int
+    warning_count: int
+    checked_resource_count: int
+    resource_counts: dict[str, int]
+    issues: list[FhirDiagnosticIssueModel]
+    repaired_bundle: dict[str, Any] | None = None
+    applied_fixes: list[str] = Field(default_factory=list)

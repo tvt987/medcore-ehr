@@ -9,7 +9,7 @@ import {
   validateFhirR4Bundle,
 } from '../engines/fhirExportEngine';
 import type { ClinicalCopy } from '../i18n/translations';
-import { CheckIcon, CopyIcon, DownloadIcon } from './Icons';
+import { CheckIcon, CopyIcon, DownloadIcon, WrenchCheckIcon } from './Icons';
 
 type FhirFilter =
   | 'all'
@@ -23,6 +23,7 @@ export interface FhirInspectorProps {
   patient: PatientRecord;
   news2: News2Assessment;
   renal: RenalFunctionAssessment;
+  onOpenValidator?: () => void;
   copy: ClinicalCopy;
   darkMode: boolean;
 }
@@ -72,6 +73,7 @@ export function FhirInspector({
   patient,
   news2,
   renal,
+  onOpenValidator,
   copy,
   darkMode,
 }: FhirInspectorProps) {
@@ -160,7 +162,18 @@ export function FhirInspector({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {onOpenValidator && (
+            <button
+              type="button"
+              data-testid="fhir-inspector-open-validator-btn"
+              onClick={onOpenValidator}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#059669] text-white text-xs font-semibold hover:bg-[#047857] cursor-pointer"
+            >
+              <WrenchCheckIcon className="w-3.5 h-3.5" />
+              {copy.fhirValidatorBtn}
+            </button>
+          )}
           <button
             type="button"
             data-testid="copy-fhir-btn"
