@@ -1,8 +1,8 @@
 {
   "name": "medcore-ehr",
   "private": true,
-  "version": "3.0.0",
-  "description": "MedCore Clinical EHR v3.0 — Hospital Workstation with Sepsis-3 Hour-1 Bundle, 72h ICU Lab Sparklines, Interactive HL7 FHIR R4 Validator & CPOE Safety Guard",
+  "version": "4.0.0",
+  "description": "MedCore Clinical EHR v4.0 — Live 3D Beating Anatomical Heart Digital Twin, Code-Blue 200J Biphasic Defibrillator, Sepsis-3 Hour-1 Bundle, 72h ICU Lab Sparklines & HL7 FHIR R4 Workstation",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,8 +12,10 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@types/three": "^0.187.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",

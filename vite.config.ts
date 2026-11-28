@@ -12,6 +12,12 @@ export default defineConfig({
           if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
             return 'react-vendor';
           }
+          if (id.includes('node_modules/three')) {
+            return 'three-vendor';
+          }
+          if (id.includes('/src/engines/cardiacCodeBlueEngine')) {
+            return 'cardiac-engine';
+          }
           if (id.includes('/src/engines/')) {
             return 'clinical-engines';
           }

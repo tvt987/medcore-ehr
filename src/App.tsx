@@ -41,6 +41,7 @@ import {
 const AdmissionModal = lazy(() => import('./components/AdmissionModal'));
 const ERxPrintModal = lazy(() => import('./components/ERxPrintModal'));
 const FhirValidatorModal = lazy(() => import('./components/FhirValidatorModal'));
+const CardiacTwin3D = lazy(() => import('./components/CardiacTwin3D'));
 
 type MobilePane = 'ward' | 'chart' | 'cpoe';
 
@@ -416,12 +417,28 @@ export function App() {
             />
           </div>
 
-          {/* CENTER COLUMN: 3-Channel Biomedical Monitor + Clinical Chart */}
+          {/* CENTER COLUMN: 3D Cardiac Digital Twin + 3-Channel Biomedical Monitor + Clinical Chart */}
           <div
             className={`${
               mobilePane === 'chart' ? 'flex' : 'hidden'
             } xl:flex flex-col gap-3.5 min-w-0`}
           >
+            <Suspense
+              fallback={
+                <div
+                  className={`rounded-xl border h-[460px] flex items-center justify-center font-mono text-xs ${
+                    darkMode
+                      ? 'bg-[#060F1D] border-slate-800 text-sky-300'
+                      : 'bg-[#060F1D] border-slate-200 text-sky-300'
+                  }`}
+                >
+                  Initializing 3D Cardiac Digital Twin &amp; Biphasic Defibrillator...
+                </div>
+              }
+            >
+              <CardiacTwin3D patient={activePatient} darkMode={darkMode} />
+            </Suspense>
+
             <BiomedicalMonitor
               patient={activePatient}
               news2={activeNews2}
@@ -475,10 +492,10 @@ export function App() {
       >
         <div className="max-w-[1680px] mx-auto flex flex-wrap items-center justify-between gap-2">
           <span>
-            {copy.appName} v3.0 • {copy.syntheticNotice}
+            {copy.appName} v4.0 • {copy.syntheticNotice}
           </span>
           <span className="font-mono">
-            3-Ch Telemetry • RCP NEWS2 • Sepsis-3 Hour-1 • 72h ICU Labs • Cockcroft-Gault PK • HL7 FHIR R4 Validator • Engineered by Truong Van Tinh
+            3D Cardiac Digital Twin • 200J Biphasic Defib • 3-Ch Telemetry • RCP NEWS2 • Sepsis-3 Hour-1 • HL7 FHIR R4 • Engineered by Truong Van Tinh
           </span>
         </div>
       </footer>
