@@ -5,14 +5,22 @@
   :root {
     --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   html,
   body {
     font-family: var(--font-sans);
     overflow-x: hidden;
+    overscroll-behavior: contain;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  a,
+  [role="tab"] {
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
   code,
@@ -22,7 +30,16 @@
   }
 }
 
+.studio-cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
+
 /* Subtle clinical scrollbars */
+.clinical-scroll {
+  overscroll-behavior: contain;
+}
+
 .clinical-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -39,6 +56,18 @@
 
 .clinical-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(100, 116, 139, 0.7);
+}
+
+/* Respect OS-level reduced motion preferences while keeping clinical controls crisp */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Formal A4 Print Layout for e-Prescription */

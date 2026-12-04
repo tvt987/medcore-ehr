@@ -20,6 +20,12 @@ import {
 } from '../engines/cardiacCodeBlueEngine';
 import type { PatientRecord } from '../engines/types';
 import {
+  computeDampFactor,
+  createFpsTelemetryTracker,
+  formatFpsTelemetry,
+  shouldRunRafLoop,
+} from '../engines/studioMotion';
+import {
   buildCardiacSceneRig,
   buildClinicalStudioEnvironment,
   type CardiacSceneRig,
@@ -30,6 +36,8 @@ import {
   CheckIcon,
   CrosshairPinIcon,
   HeartPulseIcon,
+  PauseIcon,
+  PlayIcon,
   RefreshIcon,
   ScanXrayIcon,
   SyringeIcon,
@@ -41,6 +49,9 @@ import {
 interface CardiacTwin3DProps {
   patient: PatientRecord;
   darkMode: boolean;
+  isPaused?: boolean;
+  onTogglePause?: () => void;
+  resetSignal?: number;
 }
 
 type CameraPreset = 'anterior' | 'aortic' | 'lateral';
@@ -98,10 +109,26 @@ function formatSimTimestamp(sec: number): string {
   return `${m}:${s}`;
 }
 
-export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
+export function CardiacTwin3D({
+  patient,
+  darkMode,
+  isPaused: externalPaused,
+  onTogglePause,
+  resetSignal = 0,
+}: CardiacTwin3DProps) {
   const [simState, setSimState] = useState<CardiacSimulatorState>(() =>
     createInitialCardiacState()
   );
+  const [internalPaused, setInternalPaused] = useState(false);
+  const isPaused = externalPaused ?? internalPaused;
+  const handleTogglePause = useCallback(() => {
+    if (onTogglePause) {
+      onTogglePause();
+    } else {
+      setInternalPaused((p) => !p);
+    }
+  }, [onTogglePause]);
+
   const [xrayMode, setXrayMode] = useState(false);
   const [showHotspots, setShowHotspots] = useState(false);
   const [selectedHotspot, setSelectedHotspot] =
@@ -113,6 +140,10 @@ export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const ecgCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fpsPillRef = useRef<HTMLSpanElement | null>(null);
+  const pausedRef = useRef(isPaused);
+  pausedRef.current = isPaused;
+  const syncLoopRef = useRef<(() => void) | null>(null);
 
   // Mutable simulation ref driven directly inside the 60fps rAF loop for zero-lag phase lock
   const simRef = useRef<CardiacSimulatorState>(simState);
@@ -309,14 +340,24 @@ export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
     setSimState(next);
   };
 
-  const applyCameraPreset = (preset: CameraPreset) => {
+  const applyCameraPreset = useCallback((preset: CameraPreset) => {
     const cfg = CAMERA_PRESETS[preset];
     orbitRef.current.targetTheta = cfg.theta;
     orbitRef.current.targetPhi = cfg.phi;
     orbitRef.current.desiredTargetY = cfg.targetY;
     orbitRef.current.desiredRadiusScale = cfg.radiusScale;
     orbitRef.current.userInteracted = preset !== 'anterior';
-  };
+  }, []);
+
+  useEffect(() => {
+    if (resetSignal > 0) {
+      applyCameraPreset('anterior');
+    }
+  }, [resetSignal, applyCameraPreset]);
+
+  useEffect(() => {
+    syncLoopRef.current?.();
+  }, [isPaused]);
 
   const focusAnatomyHotspot = (id: AnatomyHotspotId) => {
     setShowHotspots(true);
@@ -586,17 +627,39 @@ export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
     };
 
     let rafId = 0;
-    let lastMs = performance.now();
-    let lastUiSyncMs = lastMs;
+    let lastMs = 0;
+    let lastUiSyncMs = performance.now();
     let lastReportedPhase: CardiacPhaseName = 'DIASTOLE';
     let ecgColAccumulator = 0;
+    let isDocHidden = typeof document !== 'undefined' ? document.hidden : false;
+    let isStageVisible = true;
+    const reducedMotionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = reducedMotionQuery?.matches ?? false;
+    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+      reducedMotion = ev.matches;
+    };
+    reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
 
-    const animate = (nowMs: number) => {
-      const dtSec = Math.min(0.25, Math.max(0.001, (nowMs - lastMs) / 1000));
+    const fpsTracker = createFpsTelemetryTracker(500);
+
+    const setFpsPillText = (text: string) => {
+      if (fpsPillRef.current && fpsPillRef.current.textContent !== text) {
+        fpsPillRef.current.textContent = text;
+      }
+    };
+
+    const renderSingleFrame = (nowMs: number, advanceClock: boolean) => {
+      const dtSec = !advanceClock || lastMs === 0
+        ? 0
+        : Math.min((nowMs - lastMs) / 1000, 0.05);
       lastMs = nowMs;
 
       const prevState = simRef.current;
-      const nextState = advanceCardiacSimulation(prevState, dtSec);
+      const nextState =
+        dtSec > 0 ? advanceCardiacSimulation(prevState, dtSec) : prevState;
       simRef.current = nextState;
 
       // Play ready chime exactly once when defibrillator reaches 200J READY
@@ -640,7 +703,7 @@ export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
           nextState.rhythm,
           nextState.hemodynamics.heartRateBpm
         );
-      } else {
+      } else if (dtSec > 0) {
         ecgColAccumulator += (dtSec / ECG_SWEEP_SEC) * ECG_COLS;
         const steps = Math.floor(ecgColAccumulator);
         if (steps > 0) {
@@ -679,15 +742,17 @@ export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
         timeSec: nextState.simTimeSec,
       });
 
-      // Smooth damped camera orbit + subtle living float when idle
+      // Frame-rate-independent smooth damped camera orbit (60Hz / 120Hz consistent)
       const orb = orbitRef.current;
-      const idleSway = orb.userInteracted
-        ? 0
-        : Math.sin(nextState.simTimeSec * 0.42) * 0.14;
-      orb.theta += (orb.targetTheta + idleSway - orb.theta) * 0.08;
-      orb.phi += (orb.targetPhi - orb.phi) * 0.08;
-      orb.targetY += (orb.desiredTargetY - orb.targetY) * 0.08;
-      orb.radiusScale += (orb.desiredRadiusScale - orb.radiusScale) * 0.08;
+      const damp = computeDampFactor(5.2, Math.max(dtSec, 1 / 120));
+      const idleSway =
+        orb.userInteracted || reducedMotion
+          ? 0
+          : Math.sin(nextState.simTimeSec * 0.42) * 0.14;
+      orb.theta += (orb.targetTheta + idleSway - orb.theta) * damp;
+      orb.phi += (orb.targetPhi - orb.phi) * damp;
+      orb.targetY += (orb.desiredTargetY - orb.targetY) * damp;
+      orb.radiusScale += (orb.desiredRadiusScale - orb.radiusScale) * damp;
 
       const aspect = stageWidth / Math.max(1, stageHeight);
       const baseRadius = aspect < 1.35 ? 6.85 : 5.95;
@@ -701,13 +766,73 @@ export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
       camera.lookAt(0, orb.targetY, 0);
 
       renderer.render(scene, camera);
+
+      if (advanceClock) {
+        const sample = fpsTracker.sample(nowMs);
+        if (sample) {
+          setFpsPillText(sample.label);
+        }
+      }
+    };
+
+    const animate = (nowMs: number) => {
+      if (!shouldRunRafLoop(isDocHidden, isStageVisible, pausedRef.current)) {
+        rafId = 0;
+        return;
+      }
+      renderSingleFrame(nowMs, true);
       rafId = requestAnimationFrame(animate);
     };
 
-    rafId = requestAnimationFrame(animate);
+    const syncLoopState = () => {
+      if (shouldRunRafLoop(isDocHidden, isStageVisible, pausedRef.current)) {
+        if (!rafId) {
+          // Reset frame clock & FPS window on resume to avoid delta spikes
+          lastMs = 0;
+          fpsTracker.reset();
+          rafId = requestAnimationFrame(animate);
+        }
+      } else {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        lastMs = 0;
+        fpsTracker.reset();
+        setFpsPillText(formatFpsTelemetry(0, 0, true));
+      }
+    };
+
+    syncLoopRef.current = syncLoopState;
+
+    const onVisibilityChange = () => {
+      isDocHidden = document.hidden;
+      syncLoopState();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    const intersectionObserver =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              isStageVisible = entries[0]?.isIntersecting ?? true;
+              syncLoopState();
+            },
+            { threshold: 0.05 }
+          )
+        : null;
+    intersectionObserver?.observe(stageEl);
+
+    // Paint frame 0 synchronously so first load never shows a blank canvas
+    renderSingleFrame(performance.now(), false);
+    syncLoopState();
 
     return () => {
+      syncLoopRef.current = null;
       cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      intersectionObserver?.disconnect();
+      reducedMotionQuery?.removeEventListener?.('change', onReducedMotionChange);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointermove', onPointerMove);
@@ -813,10 +938,47 @@ export function CardiacTwin3D({ patient, darkMode }: CardiacTwin3DProps) {
                 ? 'ROSC RESTORED • NSR'
                 : baseline.label}
           </span>
+          <span
+            data-testid="cardiac-fps-pill"
+            aria-live="off"
+            className={`inline-flex items-center gap-1 font-mono text-[10px] font-semibold tabular-nums px-2 py-0.5 rounded-full border ${
+              darkMode
+                ? 'border-slate-700/80 bg-slate-900/90 text-cyan-300'
+                : 'border-slate-200 bg-white text-slate-600'
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isPaused ? 'bg-amber-400' : 'bg-emerald-500'
+              }`}
+            />
+            <span ref={fpsPillRef}>60 FPS · 16.7ms</span>
+          </span>
         </div>
 
         {/* 3D Interactive Mode & Camera Controls */}
         <div className="flex items-center gap-1 flex-wrap">
+          <button
+            type="button"
+            data-testid="toggle-3d-play-pause"
+            onClick={handleTogglePause}
+            aria-label={isPaused ? 'Resume 3D Cardiac Twin' : 'Pause 3D Cardiac Twin'}
+            title={isPaused ? 'Resume (Space)' : 'Pause (Space)'}
+            className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded-lg text-[10px] sm:text-[10.5px] font-semibold border transition-colors cursor-pointer ${
+              isPaused
+                ? 'bg-amber-500/20 border-amber-500/60 text-amber-600 dark:text-amber-300'
+                : darkMode
+                  ? 'border-slate-700 bg-slate-800/90 text-slate-200 hover:bg-slate-700'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {isPaused ? (
+              <PlayIcon className="w-3.5 h-3.5" />
+            ) : (
+              <PauseIcon className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden md:inline">{isPaused ? 'Resume' : 'Pause'}</span>
+          </button>
           <button
             type="button"
             data-testid="toggle-conduction-xray"

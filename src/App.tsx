@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { INITIAL_PATIENTS } from './data/patients';
 import type {
   ActiveMedicationOrder,
@@ -13,6 +13,7 @@ import {
 } from './engines/triageNews2Engine';
 import { calculateCockcroftGaultCrCl } from './engines/drugInteractionEngine';
 import { exportClinicalLedgerCsv } from './engines/fhirExportEngine';
+import { resolveStudioShortcut } from './engines/studioMotion';
 import type { AdmittedPatientPipelineResult } from './engines/admissionEngine';
 import { TRANSLATIONS, type Locale } from './i18n/translations';
 import { WardQueueSidebar } from './components/WardQueueSidebar';
@@ -57,6 +58,9 @@ export function App() {
   const [showRxModal, setShowRxModal] = useState<boolean>(false);
   const [showAdmissionModal, setShowAdmissionModal] = useState<boolean>(false);
   const [showFhirValidatorModal, setShowFhirValidatorModal] = useState<boolean>(false);
+  const [isStagePaused, setIsStagePaused] = useState<boolean>(false);
+  const [cameraResetTick, setCameraResetTick] = useState<number>(0);
+  const [showShortcutLegend, setShowShortcutLegend] = useState<boolean>(false);
   const [admissionNotice, setAdmissionNotice] = useState<{
     patientName: string;
     mrn: string;
@@ -116,15 +120,69 @@ export function App() {
     updateActivePatient((p) => ({ ...p, rhythmPreset }));
   };
 
-  const handleResetVitals = () => {
+  const handleResetVitals = useCallback(() => {
     const baseline = INITIAL_PATIENTS.find((p) => p.id === activePatient.id);
     if (!baseline) return;
-    updateActivePatient((p) => ({
-      ...p,
-      vitals: baseline.vitals,
-      rhythmPreset: baseline.rhythmPreset,
-    }));
-  };
+    setPatients((prev) =>
+      prev.map((p) =>
+        p.id === activePatient.id
+          ? { ...p, vitals: baseline.vitals, rhythmPreset: baseline.rhythmPreset }
+          : p
+      )
+    );
+  }, [activePatient.id]);
+
+  // Wave 9 VIP Pro Studio Keyboard Shortcuts (1-4 tabs, Space play/pause, R reset, L EN/VI, ? legend)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const action = resolveStudioShortcut(e);
+      if (!action) return;
+
+      switch (action.type) {
+        case 'select_tab': {
+          e.preventDefault();
+          if (action.index === 0) {
+            setMobilePane('ward');
+            if (rankedPatients[0]) setSelectedPatientId(rankedPatients[0].patient.id);
+          } else if (action.index === 1) {
+            setMobilePane('chart');
+          } else if (action.index === 2) {
+            setRightTab('cpoe');
+            setMobilePane('cpoe');
+          } else if (action.index === 3) {
+            setRightTab('fhir');
+            setMobilePane('cpoe');
+          }
+          break;
+        }
+        case 'toggle_play_pause':
+          e.preventDefault();
+          setIsStagePaused((p) => !p);
+          break;
+        case 'reset_view':
+          e.preventDefault();
+          setCameraResetTick((n) => n + 1);
+          handleResetVitals();
+          break;
+        case 'toggle_locale':
+          e.preventDefault();
+          setLocale((l) => (l === 'en' ? 'vi' : 'en'));
+          break;
+        case 'toggle_help':
+          e.preventDefault();
+          setShowShortcutLegend((v) => !v);
+          break;
+        case 'close_overlays':
+          setShowShortcutLegend(false);
+          setShowAdmissionModal(false);
+          setShowFhirValidatorModal(false);
+          setShowRxModal(false);
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleResetVitals, rankedPatients]);
 
   const handleSaveSoapNote = (soapNote: SoapNote) => {
     updateActivePatient((p) => ({ ...p, soapNote }));
@@ -270,6 +328,23 @@ export function App() {
             >
               <GlobeIcon className="w-3.5 h-3.5 text-[#0369A1] dark:text-sky-400" />
               <span>{locale.toUpperCase()}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="shortcut-legend-toggle-btn"
+              onClick={() => setShowShortcutLegend((v) => !v)}
+              aria-label="Keyboard shortcuts (?)"
+              title={locale === 'vi' ? 'Phím tắt Studio (?)' : 'Studio Shortcuts (?)'}
+              className={`hidden sm:inline-flex items-center justify-center w-7 h-7 rounded-lg border text-xs font-mono font-bold transition-colors cursor-pointer ${
+                showShortcutLegend
+                  ? 'bg-[#0369A1] border-[#0369A1] text-white'
+                  : darkMode
+                    ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              ?
             </button>
 
             <button
@@ -436,7 +511,13 @@ export function App() {
                 </div>
               }
             >
-              <CardiacTwin3D patient={activePatient} darkMode={darkMode} />
+              <CardiacTwin3D
+                patient={activePatient}
+                darkMode={darkMode}
+                isPaused={isStagePaused}
+                onTogglePause={() => setIsStagePaused((p) => !p)}
+                resetSignal={cameraResetTick}
+              />
             </Suspense>
 
             <BiomedicalMonitor
@@ -447,17 +528,21 @@ export function App() {
               onResetVitals={handleResetVitals}
               copy={copy}
               darkMode={darkMode}
+              externalPaused={isStagePaused}
+              onToggleExternalPause={() => setIsStagePaused((p) => !p)}
             />
 
-            <ClinicalChartPanel
-              patient={activePatient}
-              news2={activeNews2}
-              renal={activeRenal}
-              onSaveSoapNote={handleSaveSoapNote}
-              onExportCsv={handleExportCsv}
-              copy={copy}
-              darkMode={darkMode}
-            />
+            <div className="studio-cv-auto">
+              <ClinicalChartPanel
+                patient={activePatient}
+                news2={activeNews2}
+                renal={activeRenal}
+                onSaveSoapNote={handleSaveSoapNote}
+                onExportCsv={handleExportCsv}
+                copy={copy}
+                darkMode={darkMode}
+              />
+            </div>
           </div>
 
           {/* RIGHT COLUMN: CPOE Safety Guard & HL7 FHIR R4 Portal */}
@@ -499,6 +584,56 @@ export function App() {
           </span>
         </div>
       </footer>
+
+      {/* Wave 9 Studio Keyboard Shortcuts Legend Pill */}
+      {showShortcutLegend && (
+        <aside
+          role="dialog"
+          aria-label={locale === 'vi' ? 'Phím tắt MedCore Studio' : 'MedCore Studio Keyboard Shortcuts'}
+          data-testid="studio-shortcut-legend"
+          className={`no-print fixed bottom-4 right-4 z-40 w-[300px] max-w-[calc(100vw-2rem)] rounded-xl border shadow-xl p-3.5 backdrop-blur-md ${
+            darkMode
+              ? 'bg-[#0D1627]/95 border-slate-700 text-slate-100'
+              : 'bg-white/95 border-slate-200 text-[#0F172A]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200 dark:border-slate-800">
+            <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-[#0369A1] dark:text-sky-400">
+              {locale === 'vi' ? 'Phím tắt Studio' : 'Studio Shortcuts'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowShortcutLegend(false)}
+              aria-label="Close keyboard shortcuts"
+              className="p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <XIcon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-1.5 text-xs">
+            {[
+              ['1 - 4', locale === 'vi' ? 'Chuyển Khoa / Biểu đồ / CPOE / FHIR' : 'Switch Ward / Chart / CPOE / FHIR'],
+              ['Space', locale === 'vi' ? 'Tạm dừng / Chạy 3D & ECG' : 'Pause / Resume 3D Twin & ECG'],
+              ['R', locale === 'vi' ? 'Đặt lại góc quay 3D & Sinh hiệu' : 'Reset 3D Camera & Vitals'],
+              ['L', locale === 'vi' ? 'Đổi ngôn ngữ EN / VI' : 'Toggle EN / VI Locale'],
+              ['?', locale === 'vi' ? 'Hiện / Ẩn bảng phím tắt' : 'Toggle Shortcut Legend'],
+            ].map(([k, desc]) => (
+              <div key={k} className="flex items-center justify-between gap-2">
+                <span className={darkMode ? 'text-slate-300' : 'text-slate-600'}>{desc}</span>
+                <kbd
+                  className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${
+                    darkMode
+                      ? 'bg-slate-900 border-slate-700 text-sky-300'
+                      : 'bg-slate-100 border-slate-300 text-slate-700'
+                  }`}
+                >
+                  {k}
+                </kbd>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
 
       {/* Lazy-Loaded New Inpatient Admission Wizard Modal */}
       {showAdmissionModal && (
