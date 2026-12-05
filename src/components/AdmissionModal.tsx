@@ -233,7 +233,7 @@ export function AdmissionModal({
       aria-modal="true"
       data-testid="admission-modal"
       aria-label={copy.admissionModalTitle}
-      className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4"
+      className="no-print fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-3 sm:p-4"
     >
       <div
         className={`max-w-2xl w-full max-h-[92vh] rounded-xl shadow-2xl border flex flex-col overflow-hidden ${

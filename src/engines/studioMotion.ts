@@ -50,8 +50,9 @@ export function formatFpsTelemetry(
   if (paused) {
     return 'PAUSED · 0.0ms';
   }
-  const safeFps = Math.max(1, Math.min(240, Math.round(fps)));
   const safeMs = Math.max(0.1, Math.min(99.9, frameTimeMs));
+  const maxConsistent = Math.min(60, Math.ceil(1000 / safeMs));
+  const safeFps = Math.max(1, Math.min(maxConsistent, Math.round(fps)));
   return `${safeFps} FPS · ${safeMs.toFixed(1)}ms`;
 }
 
@@ -77,8 +78,8 @@ export function createFpsTelemetryTracker(
       if (elapsedMs < intervalMs) {
         return null;
       }
-      const fps = Math.max(1, Math.min(240, Math.round((frameCount * 1000) / elapsedMs)));
       const frameTimeMs = elapsedMs / frameCount;
+      const fps = Math.max(1, Math.min(60, Math.round((frameCount * 1000) / elapsedMs)));
       windowStartMs = nowMs;
       frameCount = 0;
       return {

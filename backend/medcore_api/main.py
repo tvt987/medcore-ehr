@@ -288,3 +288,44 @@ def validate_fhir_bundle(
         repair_flag = auto_repair
 
     return validate_fhir_r4_bundle_strict(bundle_obj, auto_repair=repair_flag)
+
+
+@app.post(
+    "/fhir/$validate",
+    tags=["HL7 FHIR R4"],
+)
+def fhir_validate_operation_outcome(payload: dict[str, Any]) -> JSONResponse:
+    """Canonical HL7 FHIR R4 $validate endpoint returning OperationOutcome (200 if valid, 422 if invalid)."""
+    report = validate_fhir_r4_bundle_strict(payload, auto_repair=False)
+    if report.valid:
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            media_type="application/fhir+json",
+            content={
+                "resourceType": "OperationOutcome",
+                "issue": [
+                    {
+                        "severity": "information",
+                        "code": "informational",
+                        "diagnostics": f"HL7 FHIR R4 Bundle valid ({report.checked_resource_count} resources).",
+                    }
+                ],
+            },
+        )
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        media_type="application/fhir+json",
+        content={
+            "resourceType": "OperationOutcome",
+            "issue": [
+                {
+                    "severity": issue.severity,
+                    "code": "invariant",
+                    "diagnostics": f"{issue.fhir_path}: {issue.message}",
+                    "expression": [issue.fhir_path],
+                }
+                for issue in report.issues
+            ],
+        },
+    )
+

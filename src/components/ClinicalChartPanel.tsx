@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type {
   News2Assessment,
   PatientRecord,
@@ -11,9 +11,8 @@ import {
   ClipboardFileIcon,
   ShieldCheckIcon,
 } from './Icons';
-
-const SepsisStewardshipPanel = lazy(() => import('./SepsisStewardshipPanel'));
-const LabTrends72hPanel = lazy(() => import('./LabTrends72hPanel'));
+import SepsisStewardshipPanel from './SepsisStewardshipPanel';
+import LabTrends72hPanel from './LabTrends72hPanel';
 
 interface ClinicalChartPanelProps {
   patient: PatientRecord;
@@ -304,32 +303,16 @@ export function ClinicalChartPanel({
         </div>
       </section>
 
-      {/* Lazy-Loaded Sepsis-3 Early-Warning & SSC Hour-1 Bundle Workbench */}
-      <Suspense
-        fallback={
-          <div className={`rounded-xl border p-4 font-mono text-xs ${cardBg}`}>
-            Loading Sepsis-3 &amp; Hour-1 Bundle Workbench...
-          </div>
-        }
-      >
-        <SepsisStewardshipPanel patient={patient} copy={copy} darkMode={darkMode} />
-      </Suspense>
+      {/* Sepsis-3 Early-Warning & SSC Hour-1 Bundle Workbench */}
+      <SepsisStewardshipPanel patient={patient} copy={copy} darkMode={darkMode} />
 
-      {/* Lazy-Loaded 72-Hour Longitudinal ICU Biomarker Sparklines */}
-      <Suspense
-        fallback={
-          <div className={`rounded-xl border p-4 font-mono text-xs ${cardBg}`}>
-            Loading 72-Hour ICU Biomarker Trends...
-          </div>
-        }
-      >
-        <LabTrends72hPanel
-          patient={patient}
-          onExportCsv={onExportCsv}
-          copy={copy}
-          darkMode={darkMode}
-        />
-      </Suspense>
+      {/* 72-Hour Longitudinal ICU Biomarker Sparklines */}
+      <LabTrends72hPanel
+        patient={patient}
+        onExportCsv={onExportCsv}
+        copy={copy}
+        darkMode={darkMode}
+      />
 
       {/* Structured SOAP Clinical Note */}
       <section className={`rounded-xl border shadow-xs p-4 ${cardBg}`}>

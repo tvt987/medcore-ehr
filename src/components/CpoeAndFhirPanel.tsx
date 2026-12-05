@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import type {
   ActiveMedicationOrder,
   News2Assessment,
@@ -25,8 +25,6 @@ import {
   XIcon,
 } from './Icons';
 
-const FhirInspector = lazy(() => import('./FhirInspector'));
-
 export type RightPanelTab = 'cpoe' | 'fhir';
 
 interface CpoeAndFhirPanelProps {
@@ -37,7 +35,7 @@ interface CpoeAndFhirPanelProps {
   onRemoveMedication: (orderId: string) => void;
   activeTab: RightPanelTab;
   onTabChange: (tab: RightPanelTab) => void;
-  onOpenFhirValidator?: () => void;
+  fhirSlot?: ReactNode;
   copy: ClinicalCopy;
   darkMode: boolean;
 }
@@ -103,7 +101,7 @@ export function CpoeAndFhirPanel({
   onRemoveMedication,
   activeTab,
   onTabChange,
-  onOpenFhirValidator,
+  fhirSlot,
   copy,
   darkMode,
 }: CpoeAndFhirPanelProps) {
@@ -235,6 +233,56 @@ export function CpoeAndFhirPanel({
           <CodeBracketIcon className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">{copy.fhirTab}</span>
         </button>
+      </div>
+
+      {/* Compact Active Patient + RCP NEWS2 + Cockcroft-Gault CrCl Strip */}
+      <div
+        data-testid="cpoe-patient-summary"
+        className={`px-3 py-2 border-b text-xs ${
+          darkMode ? 'border-slate-800 bg-[#0A1324]' : 'border-slate-200 bg-[#F8FAFC]'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="font-bold leading-snug">
+              {patient.fullName}{' '}
+              <span className="font-mono text-[10.5px] font-normal opacity-75">
+                ({patient.ageYears}
+                {patient.sex === 'female' ? 'F' : 'M'} · {patient.bed})
+              </span>
+            </div>
+            <div className={`font-mono text-[10px] leading-snug mt-0.5 ${muted}`}>
+              {patient.mrn} · [{patient.icd10Code}] {patient.primaryDiagnosis}
+            </div>
+          </div>
+          <span
+            className={`font-mono text-[10.5px] font-bold px-2 py-0.5 rounded border shrink-0 ${
+              news2.riskLevel === 'high'
+                ? 'bg-[#E11D48] border-rose-400 text-white'
+                : news2.riskLevel === 'medium'
+                  ? 'bg-amber-600 border-amber-400 text-white'
+                  : 'bg-[#0369A1] border-sky-400 text-white'
+            }`}
+          >
+            NEWS2 {news2.totalScore}
+          </span>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 font-mono text-[10px]">
+          <span
+            className={
+              renal.creatinineClearanceMlMin < 30
+                ? 'text-rose-400 font-bold'
+                : 'text-emerald-400 font-semibold'
+            }
+          >
+            CrCl {renal.creatinineClearanceMlMin} mL/min ({renal.ckdStage})
+          </span>
+          <span>
+            {patient.allergies.length > 0
+              ? patient.allergies.map((a) => a.substance).join(', ')
+              : 'NKDA'}
+          </span>
+        </div>
       </div>
 
       {/* TAB 1: CPOE & DRUG SAFETY GUARD */}
@@ -588,23 +636,12 @@ export function CpoeAndFhirPanel({
           </div>
         </div>
       ) : (
-        /* TAB 2: LAZY-LOADED HL7 FHIR R4 BUNDLE INSPECTOR */
-        <Suspense
-          fallback={
-            <div className="p-6 text-center font-mono text-xs text-slate-500 dark:text-slate-400">
-              Loading HL7 FHIR R4 Bundle Inspector...
-            </div>
-          }
-        >
-          <FhirInspector
-            patient={patient}
-            news2={news2}
-            renal={renal}
-            onOpenValidator={onOpenFhirValidator}
-            copy={copy}
-            darkMode={darkMode}
-          />
-        </Suspense>
+        /* TAB 2: DEFERRED HL7 FHIR R4 BUNDLE INSPECTOR SLOT */
+        fhirSlot ?? (
+          <div className="p-6 text-center font-mono text-xs text-slate-500 dark:text-slate-400">
+            Loading HL7 FHIR R4 Bundle Inspector...
+          </div>
+        )
       )}
 
       {/* CDS HARD-STOP SAFETY INTERCEPTION MODAL */}
@@ -614,7 +651,7 @@ export function CpoeAndFhirPanel({
           aria-modal="true"
           data-testid="cds-hardstop-modal"
           aria-label={copy.cdsModalTitle}
-          className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+          className="no-print fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
         >
           <div
             className={`max-w-lg w-full rounded-xl shadow-2xl border overflow-hidden ${

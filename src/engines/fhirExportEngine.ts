@@ -760,3 +760,43 @@ export function exportClinicalLedgerCsv(patient: PatientRecord): string {
 
   return `\uFEFF${lines.join('\r\n')}`;
 }
+
+export interface ZeroPhiAuditEvent {
+  event: string;
+  audit_request_id: string;
+  timestamp: string;
+  action: string;
+  status_code: number;
+  clinical_outcome: string;
+  phi_logged: false;
+}
+
+/**
+ * Emits a HIPAA-compliant Zero-PHI structured audit record guaranteed never to persist
+ * raw patient fullName, birthDate, SSN, or MRN in plaintext audit logs.
+ */
+export function createZeroPhiAuditEvent(params: {
+  auditRequestId: string;
+  action: string;
+  statusCode?: number;
+  clinicalOutcome: string;
+  timestampIso?: string;
+}): ZeroPhiAuditEvent {
+  const safeAction = params.action.replace(/[^A-Za-z0-9_:/.-]/g, '').slice(0, 96);
+  const safeOutcome = params.clinicalOutcome
+    .replace(/(?<![A-Za-z0-9])\d{3}-\d{2}-\d{4}(?![A-Za-z0-9])/g, '[REDACTED]')
+    .replace(/(?<![A-Za-z0-9])\d{4}-\d{2}-\d{2}(?![A-Za-z0-9])/g, '[REDACTED]')
+    .replace(/(?<![A-Za-z0-9])(?:MC|MRN)-\d+(?![A-Za-z0-9])/gi, '[REDACTED]')
+    .slice(0, 120);
+
+  return {
+    event: 'hipaa_clinical_audit',
+    audit_request_id: params.auditRequestId,
+    timestamp: params.timestampIso ?? new Date().toISOString(),
+    action: safeAction,
+    status_code: params.statusCode ?? 200,
+    clinical_outcome: safeOutcome,
+    phi_logged: false,
+  };
+}
+

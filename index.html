@@ -1,27 +1,21 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self';"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self';"
     />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <meta
       name="description"
-      content="MedCore EHR v4.0 — Enterprise Clinical EHR Workstation with Live 3D Beating Anatomical Heart Digital Twin, Code-Blue 200J Biphasic Defibrillator Simulator, CPOE Drug-Interaction Guard & HL7 FHIR R4 Portal."
+      content="MedCore EHR v4.2 — Enterprise Clinical EHR Workstation with Live 3D Sculpted Beating Heart Digital Twin, 200J Biphasic Defibrillator Simulator, CPOE Drug-Interaction Guard & HL7 FHIR R4 Portal."
     />
-    <title>MedCore EHR v4.0 — 3D Cardiac Digital Twin &amp; Clinical Workstation</title>
+    <title>MedCore EHR — 3D Surgical Cardiology Theater &amp; HL7 FHIR R4 Workstation</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
   </head>
-  <body class="bg-[#F4F8FB] text-[#0F172A] antialiased">
+  <body class="bg-[#08101E] text-slate-100 antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

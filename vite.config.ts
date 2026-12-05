@@ -6,24 +6,60 @@ export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   build: {
+    chunkSizeWarningLimit: 700,
     rollupOptions: {
       output: {
-        manualChunks(id) {
-          if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
-            return 'react-vendor';
+        manualChunks(rawId) {
+          const id = rawId.split('\\').join('/');
+
+          if (
+            id.includes('node_modules/react/') ||
+            id.includes('node_modules/react-dom/') ||
+            id.includes('node_modules/scheduler/')
+          ) {
+            return 'vendor-react';
           }
-          if (id.includes('node_modules/three')) {
-            return 'three-vendor';
+
+          if (
+            id.includes('node_modules/three/') ||
+            id.includes('/src/components/CardiacTwin3D') ||
+            id.includes('/src/components/cardiacHeartGeometry') ||
+            id.includes('/src/graphics/')
+          ) {
+            return 'vendor-three';
           }
-          if (id.includes('/src/engines/cardiacCodeBlueEngine')) {
-            return 'cardiac-engine';
+
+          if (
+            id.includes('/src/components/WorkbenchDeep') ||
+            id.includes('/src/components/BiomedicalMonitor') ||
+            id.includes('/src/components/ClinicalChartPanel') ||
+            id.includes('/src/components/SepsisStewardshipPanel') ||
+            id.includes('/src/components/LabTrends72hPanel') ||
+            id.includes('/src/components/FhirInspector') ||
+            id.includes('/src/components/AdmissionModal') ||
+            id.includes('/src/components/FhirValidatorModal') ||
+            id.includes('/src/components/ERxPrintModal') ||
+            id.includes('/src/components/PrintablePrescription') ||
+            id.includes('/src/engines/fhirExportEngine') ||
+            id.includes('/src/engines/fhirValidatorEngine') ||
+            id.includes('/src/engines/sepsisBundleEngine') ||
+            id.includes('/src/engines/labTrendsEngine') ||
+            id.includes('/src/engines/waveformEngine') ||
+            id.includes('/src/engines/admissionEngine')
+          ) {
+            return 'workbench-deep';
           }
-          if (id.includes('/src/engines/')) {
-            return 'clinical-engines';
+
+          if (
+            id.includes('/src/components/CpoeAndFhirPanel') ||
+            id.includes('/src/components/Icons') ||
+            id.includes('/src/engines/') ||
+            id.includes('/src/data/') ||
+            id.includes('/src/i18n/')
+          ) {
+            return 'clinical-domain';
           }
-          if (id.includes('/src/data/') || id.includes('/src/i18n/')) {
-            return 'ward-cohort';
-          }
+
           return undefined;
         },
       },

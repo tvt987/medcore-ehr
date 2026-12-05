@@ -12,11 +12,7 @@ import {
   evaluateTelemetryAlarms,
   sampleBiomedicalTelemetry,
 } from '../engines/waveformEngine';
-import {
-  createFpsTelemetryTracker,
-  formatFpsTelemetry,
-  shouldRunRafLoop,
-} from '../engines/studioMotion';
+import { shouldRunRafLoop } from '../engines/studioMotion';
 import type { ClinicalCopy } from '../i18n/translations';
 import {
   AlertTriangleIcon,
@@ -57,7 +53,6 @@ export function BiomedicalMonitor({
 }: BiomedicalMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const fpsPillRef = useRef<HTMLSpanElement | null>(null);
   const syncLoopRef = useRef<(() => void) | null>(null);
 
   const [internalPaused, setInternalPaused] = useState(false);
@@ -213,13 +208,6 @@ export function BiomedicalMonitor({
       reducedMotion = ev.matches;
     };
     reducedMotionQuery?.addEventListener?.('change', onReducedMotionChange);
-    const fpsTracker = createFpsTelemetryTracker(500);
-
-    const setFpsPill = (text: string) => {
-      if (fpsPillRef.current && fpsPillRef.current.textContent !== text) {
-        fpsPillRef.current.textContent = text;
-      }
-    };
 
     const divider1Y = Math.round(cssHeight * 0.37) + 0.5;
     const divider2Y = Math.round(cssHeight * 0.68) + 0.5;
@@ -449,29 +437,28 @@ export function BiomedicalMonitor({
         cssWidth - 118,
         divider2Y + 14
       );
-
-      if (advanceSweep) {
-        const sample = fpsTracker.sample(nowMs);
-        if (sample) {
-          setFpsPill(sample.label);
-        }
-      }
     };
 
+    let paceTimerId = 0;
+
     const renderFrame = (nowMs: number) => {
+      rafId = 0;
       if (!shouldRunRafLoop(isDocHidden, isVisibleInViewport, configRef.current.isPaused)) {
-        rafId = 0;
         return;
       }
       paintFrame(nowMs, true);
-      rafId = requestAnimationFrame(renderFrame);
+      paceTimerId = window.setTimeout(() => {
+        paceTimerId = 0;
+        if (shouldRunRafLoop(isDocHidden, isVisibleInViewport, configRef.current.isPaused)) {
+          rafId = requestAnimationFrame(renderFrame);
+        }
+      }, 42);
     };
 
     const syncLoopState = () => {
       if (shouldRunRafLoop(isDocHidden, isVisibleInViewport, configRef.current.isPaused)) {
-        if (!rafId) {
+        if (!rafId && !paceTimerId) {
           lastFrameMs = 0;
-          fpsTracker.reset();
           rafId = requestAnimationFrame(renderFrame);
         }
       } else {
@@ -479,10 +466,12 @@ export function BiomedicalMonitor({
           cancelAnimationFrame(rafId);
           rafId = 0;
         }
+        if (paceTimerId) {
+          window.clearTimeout(paceTimerId);
+          paceTimerId = 0;
+        }
         lastFrameMs = 0;
-        fpsTracker.reset();
         paintFrame(performance.now(), false);
-        setFpsPill(formatFpsTelemetry(0, 0, true));
       }
     };
 
@@ -512,6 +501,7 @@ export function BiomedicalMonitor({
     return () => {
       syncLoopRef.current = null;
       cancelAnimationFrame(rafId);
+      if (paceTimerId) window.clearTimeout(paceTimerId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       intersectionObserver?.disconnect();
       reducedMotionQuery?.removeEventListener?.('change', onReducedMotionChange);
@@ -593,17 +583,6 @@ export function BiomedicalMonitor({
               }`}
             />
             {isPaused ? copy.paused : copy.liveStream}
-          </span>
-          <span
-            data-testid="monitor-fps-pill"
-            aria-live="off"
-            className={`hidden sm:inline-flex items-center font-mono text-[10px] font-semibold tabular-nums px-2 py-0.5 rounded-full border ${
-              darkMode
-                ? 'border-slate-700 bg-slate-900 text-cyan-300'
-                : 'border-slate-200 bg-white text-slate-600'
-            }`}
-          >
-            <span ref={fpsPillRef}>60 FPS · 16.7ms</span>
           </span>
         </div>
 

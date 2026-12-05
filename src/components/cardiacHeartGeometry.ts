@@ -6,125 +6,173 @@ import {
   type CardiacRhythmId,
   type DefibState,
 } from '../engines/cardiacCodeBlueEngine';
+import {
+  DisposableRegistry,
+  buildSurgicalCardiologyPbrAtlas,
+  normalizeWorldBoxUvs,
+  type SurgicalLightingPreset,
+} from '../graphics/cardiacPbrAndIbl';
+import {
+  createCardiacConductionXRayMaterial,
+  createCoronaryPerfusionMaterial,
+  createDefibBiphasicArcMaterial,
+  createPurkinjeConduitMaterial,
+  createTelemetryCradleRingMaterial,
+} from '../graphics/cardiacShaders';
 
 export interface CardiacSceneRig {
   rootGroup: THREE.Group;
   heartGroup: THREE.Group;
-  ventricleMesh: THREE.Mesh;
-  ventricleGeo: THREE.BufferGeometry;
-  ventricleBasePositions: Float32Array;
-  ventricleApexWeights: Float32Array;
-  ventricleSqueezeWeights: Float32Array;
-  rightAtriumGroup: THREE.Group;
-  leftAtriumGroup: THREE.Group;
-  aortaGroup: THREE.Group;
-  pulmonaryGroup: THREE.Group;
-  venaCavaGroup: THREE.Group;
-  myocardiumMat: THREE.MeshPhysicalMaterial;
-  atriaMat: THREE.MeshPhysicalMaterial;
-  aortaMat: THREE.MeshPhysicalMaterial;
-  venousMat: THREE.MeshPhysicalMaterial;
-  coronaryArteryMat: THREE.MeshPhysicalMaterial;
-  coronaryVeinMat: THREE.MeshPhysicalMaterial;
-  saNodeMesh: THREE.Mesh;
-  saNodeHalo: THREE.Mesh;
-  avNodeMesh: THREE.Mesh;
-  avNodeHalo: THREE.Mesh;
-  conductionTractMat: THREE.MeshStandardMaterial;
-  purkinjeMat: THREE.MeshStandardMaterial;
-  conductionOrbs: Array<{
-    mesh: THREE.Mesh;
-    curve: THREE.CatmullRomCurve3;
-    phaseStart: number;
-    phaseEnd: number;
-  }>;
-  sternumPaddle: THREE.Group;
-  apexPaddle: THREE.Group;
-  paddleLedMat: THREE.MeshStandardMaterial;
-  paddlePlateMat: THREE.MeshStandardMaterial;
-  lightningGroup: THREE.Group;
-  lightningBolts: Array<{
-    line: THREE.Line;
-    positions: Float32Array;
-    coreMat: THREE.LineBasicMaterial;
-    jitterScale: number;
-    phaseOffset: number;
-  }>;
-  lightningCoreTube: THREE.Mesh;
-  lightningCoreTubeMat: THREE.MeshBasicMaterial;
-  shockwaveRing: THREE.Mesh;
-  shockwaveMat: THREE.MeshBasicMaterial;
-  statusHaloRing: THREE.Mesh;
-  statusHaloMat: THREE.MeshBasicMaterial;
-  hotspotMeshes: Map<AnatomyHotspotId, THREE.Mesh>;
-  hotspotHitTargets: THREE.Mesh[];
-  conductionFlashLight: THREE.PointLight;
-  shockFlashLight: THREE.PointLight;
+  heroAnchor: THREE.Vector3;
+  heroRadius: number;
+  raycastTargets: THREE.Object3D[];
   updateFrame: (params: {
     cycle: CardiacCycleSample;
     rhythm: CardiacRhythmId;
+    heartRateBpm: number;
     defibState: DefibState;
     chargeProgress: number;
     shockArcIntensity: number;
     perfusionNorm: number;
     xrayMode: boolean;
-    showHotspots: boolean;
     selectedHotspot: AnatomyHotspotId | null;
     roscActive: boolean;
+    lightingPreset: SurgicalLightingPreset;
     timeSec: number;
   }) => void;
   dispose: () => void;
 }
 
 /**
- * Evaluates sculpted anatomical ventricular surface position from unit sphere coords (ux, uy, uz).
- * Guarantees smooth C-infinity curvature with oblique left-anterior apex, fuller LV lateral wall,
- * and a clean anterior interventricular sulcus for the LAD coronary artery.
+ * Merges multiple indexed/non-indexed BufferGeometries with standard position/normal/uv
+ * (+ optional custom float attribute) into ONE single BufferGeometry to minimize WebGL2 draw calls.
+ */
+function mergeBufferGeometriesWithOptionalAttr(
+  geos: THREE.BufferGeometry[],
+  customAttrName?: string,
+): THREE.BufferGeometry {
+  let totalVerts = 0;
+  let totalIndices = 0;
+
+  for (const g of geos) {
+    const pos = g.getAttribute('position');
+    totalVerts += pos.count;
+    const idx = g.getIndex();
+    totalIndices += idx ? idx.count : pos.count;
+  }
+
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+  const custom = customAttrName ? new Float32Array(totalVerts) : null;
+  const indices = new Uint32Array(totalIndices);
+
+  let vOffset = 0;
+  let iOffset = 0;
+
+  for (const g of geos) {
+    const pos = g.getAttribute('position');
+    const norm = g.getAttribute('normal');
+    const uv = g.getAttribute('uv');
+    const cAttr = customAttrName ? g.getAttribute(customAttrName) : null;
+    const count = pos.count;
+
+    for (let i = 0; i < count; i++) {
+      positions[(vOffset + i) * 3] = pos.getX(i);
+      positions[(vOffset + i) * 3 + 1] = pos.getY(i);
+      positions[(vOffset + i) * 3 + 2] = pos.getZ(i);
+
+      if (norm) {
+        normals[(vOffset + i) * 3] = norm.getX(i);
+        normals[(vOffset + i) * 3 + 1] = norm.getY(i);
+        normals[(vOffset + i) * 3 + 2] = norm.getZ(i);
+      } else {
+        normals[(vOffset + i) * 3 + 1] = 1;
+      }
+
+      if (uv) {
+        uvs[(vOffset + i) * 2] = uv.getX(i);
+        uvs[(vOffset + i) * 2 + 1] = uv.getY(i);
+      }
+
+      if (custom && cAttr) {
+        custom[vOffset + i] = cAttr.getX(i);
+      }
+    }
+
+    const idx = g.getIndex();
+    if (idx) {
+      for (let k = 0; k < idx.count; k++) {
+        indices[iOffset + k] = idx.getX(k) + vOffset;
+      }
+      iOffset += idx.count;
+    } else {
+      for (let k = 0; k < count; k++) {
+        indices[iOffset + k] = vOffset + k;
+      }
+      iOffset += count;
+    }
+
+    vOffset += count;
+    g.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  if (custom && customAttrName) {
+    merged.setAttribute(customAttrName, new THREE.BufferAttribute(custom, 1));
+  }
+  merged.setIndex(new THREE.BufferAttribute(indices, 1));
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Rule 1 Continuous Organic Sculpting Law:
+ * Smooth C-infinity sculpted biventricular manifold with oblique left-anterior apex,
+ * thicker LV free wall, and anatomically grooved anterior/posterior interventricular sulci.
  */
 function sculptVentricleVertex(ux: number, uy: number, uz: number): THREE.Vector3 {
   const t = (uy + 1) * 0.5;
-  const y = uy * 0.9 - 0.34; // spans -1.24 (apex) to +0.56 (AV sulcus base)
+  const y = uy * 0.92 - 0.32;
 
-  const apexTaper = 0.17 + 0.83 * Math.pow(t, 0.54);
-  const baseTaper = t > 0.76 ? 1 - 0.14 * Math.pow((t - 0.76) / 0.24, 1.45) : 1;
+  const apexTaper = 0.16 + 0.84 * Math.pow(t, 0.53);
+  const baseTaper = t > 0.75 ? 1 - 0.15 * Math.pow((t - 0.75) / 0.25, 1.42) : 1;
   const radiusScale = apexTaper * baseTaper;
 
-  const leftFullness = ux > 0 ? 1.09 + 0.1 * Math.sin(t * Math.PI) : 0.96;
-  const zDepth = 0.82 + 0.08 * Math.sin(t * Math.PI);
+  const leftFullness = ux > 0 ? 1.11 + 0.11 * Math.sin(t * Math.PI) : 0.95;
+  const zDepth = 0.83 + 0.08 * Math.sin(t * Math.PI);
 
-  // Subtle anterior interventricular sulcus running diagonally toward cardiac apex
   const sulcusCenterX = -0.14 + 0.36 * (1 - t);
   const approxX = ux * radiusScale * leftFullness;
   const dAnterior = approxX - sulcusCenterX;
   const anteriorSulcus =
     uz > 0.05
-      ? -0.062 *
-        Math.exp(-(dAnterior * dAnterior) / 0.038) *
+      ? -0.068 *
+        Math.exp(-(dAnterior * dAnterior) / 0.036) *
         Math.pow(uz, 1.2) *
         Math.sin(t * Math.PI)
       : 0;
 
-  // Subtle posterior interventricular sulcus
   const dPosterior = approxX - (-0.04 + 0.2 * (1 - t));
   const posteriorSulcus =
     uz < -0.15
-      ? -0.044 *
-        Math.exp(-(dPosterior * dPosterior) / 0.048) *
+      ? -0.046 *
+        Math.exp(-(dPosterior * dPosterior) / 0.046) *
         Math.pow(-uz, 1.2) *
         Math.sin(t * Math.PI)
       : 0;
 
   const contour =
-    1 +
-    0.015 * Math.sin(uy * 5.0 + ux * 2.4) +
-    anteriorSulcus +
-    posteriorSulcus;
+    1 + 0.014 * Math.sin(uy * 5.2 + ux * 2.4) + anteriorSulcus + posteriorSulcus;
 
-  const apexShiftX = 0.38 * Math.pow(1 - t, 1.38);
-  const apexShiftZ = 0.14 * Math.pow(1 - t, 1.25);
+  const apexShiftX = 0.39 * Math.pow(1 - t, 1.36);
+  const apexShiftZ = 0.15 * Math.pow(1 - t, 1.24);
 
-  const x = ux * 0.92 * radiusScale * leftFullness * contour + apexShiftX;
-  const z = uz * 0.9 * radiusScale * zDepth * contour + apexShiftZ;
+  const x = ux * 0.93 * radiusScale * leftFullness * contour + apexShiftX;
+  const z = uz * 0.91 * radiusScale * zDepth * contour + apexShiftZ;
 
   return new THREE.Vector3(x, y, z);
 }
@@ -133,7 +181,7 @@ function sampleVentricleSurface(
   ux: number,
   uy: number,
   uz: number,
-  normalOffset = 0.016
+  normalOffset = 0.017,
 ): THREE.Vector3 {
   const len = Math.hypot(ux, uy, uz) || 1;
   const nx = ux / len;
@@ -141,24 +189,53 @@ function sampleVentricleSurface(
   const nz = uz / len;
   const p = sculptVentricleVertex(nx, ny, nz);
   return p.add(
-    new THREE.Vector3(nx * normalOffset, ny * normalOffset * 0.35, nz * normalOffset)
+    new THREE.Vector3(nx * normalOffset, ny * normalOffset * 0.35, nz * normalOffset),
   );
 }
 
 /**
- * Generates an anatomically tapered tubular vessel geometry from radiusStart -> radiusEnd
- * along a smooth CatmullRomCurve3 (eliminates uniform yarn-like appearance on coronary branches).
+ * Continuous organic atrial dome manifold (eliminates raw SphereGeometry appearance;
+ * flattens AV-ring base and sculpts smooth pectinate/venous curvature).
  */
+function buildSculptedAtriumGeometry(
+  rx: number,
+  ry: number,
+  rz: number,
+  auricleSkewX: number,
+  segW = 44,
+  segH = 32,
+): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(1, segW, segH);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const ux = pos.getX(i);
+    const uy = pos.getY(i);
+    const uz = pos.getZ(i);
+    const baseFlatten = uy < -0.25 ? 1 - 0.28 * Math.pow((-uy - 0.25) / 0.75, 1.3) : 1;
+    const pectinate = 1 + 0.028 * Math.sin(ux * 7.0 + uy * 4.5) * Math.cos(uz * 5.0);
+    const pouch = uz > 0 ? 1 + 0.12 * uz * Math.max(0, 1 - Math.abs(uy)) : 1;
+    const x = ux * rx * baseFlatten * pectinate * pouch + auricleSkewX * Math.max(0, uz) * 0.08;
+    const y = uy * ry * pectinate;
+    const z = uz * rz * baseFlatten * pectinate * pouch;
+    pos.setXYZ(i, x, y, z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createTaperedTubeGeometry(
   curve: THREE.CatmullRomCurve3,
   tubularSegments: number,
   radiusStart: number,
   radiusEnd: number,
-  radialSegments = 10
+  radialSegments = 12,
+  phaseRange?: [number, number],
 ): THREE.BufferGeometry {
   const frames = curve.computeFrenetFrames(tubularSegments, false);
   const vertices: number[] = [];
   const normals: number[] = [];
+  const uvs: number[] = [];
+  const phases: number[] = [];
   const indices: number[] = [];
 
   const P = new THREE.Vector3();
@@ -167,12 +244,17 @@ function createTaperedTubeGeometry(
   for (let i = 0; i <= tubularSegments; i++) {
     const u = i / tubularSegments;
     curve.getPointAt(u, P);
+    // Slight aortic sinus flare near u=0 if radiusStart > radiusEnd * 1.15
     const radius = radiusStart + (radiusEnd - radiusStart) * Math.pow(u, 0.85);
     const normal = frames.normals[i];
     const binormal = frames.binormals[i];
+    const phaseVal = phaseRange
+      ? phaseRange[0] + (phaseRange[1] - phaseRange[0]) * u
+      : u;
 
     for (let j = 0; j <= radialSegments; j++) {
-      const v = (j / radialSegments) * Math.PI * 2;
+      const vFrac = j / radialSegments;
+      const v = vFrac * Math.PI * 2;
       const sinV = Math.sin(v);
       const cosV = -Math.cos(v);
 
@@ -183,6 +265,8 @@ function createTaperedTubeGeometry(
 
       vertices.push(P.x + radius * N.x, P.y + radius * N.y, P.z + radius * N.z);
       normals.push(N.x, N.y, N.z);
+      uvs.push(u, vFrac);
+      phases.push(phaseVal);
     }
   }
 
@@ -199,185 +283,164 @@ function createTaperedTubeGeometry(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  if (phaseRange) {
+    geo.setAttribute('aPathPhase', new THREE.Float32BufferAttribute(phases, 1));
+  }
   geo.setIndex(indices);
   return geo;
 }
 
-function createVesselWithRim(
+function buildOpenVesselGeometries(
   points: THREE.Vector3[],
-  radius: number,
-  material: THREE.Material,
-  lumenMaterial: THREE.Material,
-  tubularSegments = 36,
-  addEndCap = true
-): THREE.Group {
-  const group = new THREE.Group();
+  radiusStart: number,
+  radiusEnd: number,
+  tubularSegments: number,
+  radialSegments: number,
+  addRimCollar = true,
+): THREE.BufferGeometry[] {
   const curve = new THREE.CatmullRomCurve3(points);
-  const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, radius, 22, false);
-  const tubeMesh = new THREE.Mesh(tubeGeo, material);
-  group.add(tubeMesh);
+  const out: THREE.BufferGeometry[] = [
+    createTaperedTubeGeometry(curve, tubularSegments, radiusStart, radiusEnd, radialSegments),
+  ];
 
-  if (addEndCap && points.length >= 2) {
+  if (addRimCollar && points.length >= 2) {
     const endPoint = curve.getPoint(1);
     const endTangent = curve.getTangent(1).normalize();
     const quat = new THREE.Quaternion().setFromUnitVectors(
       new THREE.Vector3(0, 0, 1),
-      endTangent
+      endTangent,
     );
+    const rimGeo = new THREE.TorusGeometry(radiusEnd * 0.92, radiusEnd * 0.16, 8, 14);
+    rimGeo.applyQuaternion(quat);
+    rimGeo.translate(endPoint.x, endPoint.y, endPoint.z);
+    out.push(rimGeo);
 
-    const rimGeo = new THREE.TorusGeometry(radius * 0.92, radius * 0.14, 12, 24);
-    const rimMesh = new THREE.Mesh(rimGeo, material);
-    rimMesh.position.copy(endPoint);
-    rimMesh.quaternion.copy(quat);
-    group.add(rimMesh);
-
-    const lumenGeo = new THREE.CircleGeometry(radius * 0.82, 20);
-    const lumenMesh = new THREE.Mesh(lumenGeo, lumenMaterial);
-    lumenMesh.position.copy(endPoint).addScaledVector(endTangent, -0.008);
-    lumenMesh.quaternion.copy(quat);
-    group.add(lumenMesh);
+    // Recessed vascular lumen ostium disc so vessel openings read anatomically clean from any angle
+    const capGeo = new THREE.CircleGeometry(radiusEnd * 0.86, 14);
+    capGeo.applyQuaternion(quat);
+    capGeo.translate(
+      endPoint.x - endTangent.x * radiusEnd * 0.12,
+      endPoint.y - endTangent.y * radiusEnd * 0.12,
+      endPoint.z - endTangent.z * radiusEnd * 0.12,
+    );
+    out.push(capGeo);
   }
 
-  return group;
-}
-
-/**
- * Generates an inline procedural biomedical softbox environment map via PMREMGenerator.
- * Gives MeshPhysicalMaterial crisp specular reflections with ZERO external HDRI requests (strict CSP safe).
- */
-export function buildClinicalStudioEnvironment(
-  renderer: THREE.WebGLRenderer
-): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-
-  const envScene = new THREE.Scene();
-  envScene.background = new THREE.Color(0x06101e);
-
-  const softboxMat1 = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
-  const softbox1 = new THREE.Mesh(new THREE.PlaneGeometry(11, 7), softboxMat1);
-  softbox1.position.set(5.5, 6.2, 5.2);
-  softbox1.lookAt(0, 0, 0);
-  envScene.add(softbox1);
-
-  const softboxMat2 = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-  const softbox2 = new THREE.Mesh(new THREE.PlaneGeometry(9, 8), softboxMat2);
-  softbox2.position.set(-6, 3.5, -4);
-  softbox2.lookAt(0, 0, 0);
-  envScene.add(softbox2);
-
-  const softboxMat3 = new THREE.MeshBasicMaterial({ color: 0xfb7185 });
-  const softbox3 = new THREE.Mesh(new THREE.PlaneGeometry(8, 5), softboxMat3);
-  softbox3.position.set(1, -5, 4);
-  softbox3.lookAt(0, 0, 0);
-  envScene.add(softbox3);
-
-  const rt = pmrem.fromScene(envScene, 0.04);
-  softbox1.geometry.dispose();
-  softboxMat1.dispose();
-  softbox2.geometry.dispose();
-  softboxMat2.dispose();
-  softbox3.geometry.dispose();
-  softboxMat3.dispose();
-  pmrem.dispose();
-
-  return rt.texture;
+  return out;
 }
 
 export function buildCardiacSceneRig(): CardiacSceneRig {
+  const registry = new DisposableRegistry();
+  const pbr = buildSurgicalCardiologyPbrAtlas(registry);
+
   const rootGroup = new THREE.Group();
   const heartGroup = new THREE.Group();
+  heartGroup.userData.isHeroTarget = true;
   rootGroup.add(heartGroup);
 
-  // ── 1. Biomedical Glass-Tissue PBR Materials ───────────────────────────────
-  const myocardiumMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0xbe123c),
-    emissive: new THREE.Color(0x3b0716),
-    emissiveIntensity: 0.36,
-    roughness: 0.24,
-    metalness: 0.05,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.14,
-    sheen: 0.6,
-    sheenRoughness: 0.32,
-    sheenColor: new THREE.Color(0xfda4af),
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: true,
-  });
+  const raycastTargets: THREE.Object3D[] = [];
 
-  const atriaMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0xa61538),
-    emissive: new THREE.Color(0x310714),
-    emissiveIntensity: 0.34,
-    roughness: 0.26,
-    metalness: 0.05,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.18,
-    sheen: 0.5,
-    sheenColor: new THREE.Color(0xfda4af),
-    transparent: true,
-    opacity: 0.8,
-    depthWrite: true,
-  });
+  // ── 1. Custom GLSL & Procedural PBR Materials (5 Custom Shaders + 20 PBR Maps) ──
+  const myocardiumShaderMat = registry.track(
+    createCardiacConductionXRayMaterial(
+      pbr.myocardium.map,
+      pbr.myocardium.roughnessMap,
+      pbr.myocardium.normalMap,
+    ),
+  );
 
-  const aortaMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0xdc2646),
-    emissive: new THREE.Color(0x450a18),
-    emissiveIntensity: 0.34,
-    roughness: 0.2,
-    metalness: 0.06,
-    clearcoat: 0.96,
-    clearcoatRoughness: 0.13,
-    transparent: true,
-    opacity: 0.92,
-    depthWrite: true,
-  });
+  // Internal endocardial chamber & interventricular septum PBR (visible in X-Ray Cutaway!)
+  const endocardiumPbrMat = registry.track(
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x9f1239),
+      map: pbr.myocardium.map,
+      normalMap: pbr.myocardium.normalMap,
+      normalScale: new THREE.Vector2(0.20, 0.20),
+      roughnessMap: pbr.myocardium.roughnessMap,
+      aoMap: pbr.myocardium.aoMap,
+      roughness: 0.34,
+      metalness: 0.04,
+      side: THREE.DoubleSide,
+    }),
+  );
 
-  const venousMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0x1d4ed8),
-    emissive: new THREE.Color(0x0b1f5c),
-    emissiveIntensity: 0.44,
-    roughness: 0.22,
-    metalness: 0.08,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.15,
-    sheen: 0.48,
-    sheenColor: new THREE.Color(0x7dd3fc),
-    transparent: true,
-    opacity: 0.88,
-    depthWrite: true,
-  });
+  const aortaPbrMat = registry.track(
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xe11d48),
+      map: pbr.arterial.map,
+      normalMap: pbr.arterial.normalMap,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+      roughnessMap: pbr.arterial.roughnessMap,
+      emissiveMap: pbr.arterial.emissiveMap,
+      emissive: new THREE.Color(0x4c0519),
+      emissiveIntensity: 0.42,
+      roughness: 0.26,
+      metalness: 0.06,
+    }),
+  );
 
-  const lumenDarkMat = new THREE.MeshBasicMaterial({
-    color: 0x09050e,
-    side: THREE.DoubleSide,
-  });
+  const venousPbrMat = registry.track(
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x2563eb),
+      map: pbr.venous.map,
+      normalMap: pbr.venous.normalMap,
+      normalScale: new THREE.Vector2(0.18, 0.18),
+      roughnessMap: pbr.venous.roughnessMap,
+      emissive: new THREE.Color(0x0c2461),
+      emissiveIntensity: 0.36,
+      roughness: 0.28,
+      metalness: 0.08,
+    }),
+  );
 
-  const coronaryArteryMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0xf43f5e),
-    emissive: new THREE.Color(0xe11d48),
-    emissiveIntensity: 0.65,
-    roughness: 0.18,
-    metalness: 0.08,
-    clearcoat: 0.95,
-    transparent: true,
-    opacity: 0.96,
-  });
+  const surgicalTitaniumMat = registry.track(
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xcbd5e1),
+      map: pbr.titanium.map,
+      normalMap: pbr.titanium.normalMap,
+      normalScale: new THREE.Vector2(0.20, 0.20),
+      roughnessMap: pbr.titanium.roughnessMap,
+      metalnessMap: pbr.titanium.metalnessMap,
+      roughness: 0.26,
+      metalness: 0.88,
+    }),
+  );
 
-  const coronaryVeinMat = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0x38bdf8),
-    emissive: new THREE.Color(0x0284c7),
-    emissiveIntensity: 0.42,
-    roughness: 0.26,
-    metalness: 0.08,
-    clearcoat: 0.85,
-    transparent: true,
-    opacity: 0.78,
-  });
+  const theaterDeckMat = registry.track(
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x1e293b),
+      map: pbr.theaterDeck.map,
+      normalMap: pbr.theaterDeck.normalMap,
+      normalScale: new THREE.Vector2(0.16, 0.16),
+      roughnessMap: pbr.theaterDeck.roughnessMap,
+      metalnessMap: pbr.theaterDeck.metalnessMap,
+      roughness: 0.42,
+      metalness: 0.36,
+    }),
+  );
 
-  // ── 2. Sculpted Ventricular Myocardium (Left & Right Ventricles) ───────────
-  const ventricleGeo = new THREE.SphereGeometry(1, 72, 54);
+  const paddleElectrodeMat = registry.track(
+    new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0xe2e8f0),
+      map: pbr.titanium.map,
+      normalMap: pbr.titanium.normalMap,
+      normalScale: new THREE.Vector2(0.14, 0.14),
+      emissive: new THREE.Color(0x0284c7),
+      emissiveIntensity: 0.35,
+      roughness: 0.18,
+      metalness: 0.94,
+    }),
+  );
+
+  const purkinjeShaderMat = registry.track(createPurkinjeConduitMaterial());
+  const coronaryShaderMat = registry.track(createCoronaryPerfusionMaterial());
+  const cradleRingShaderMat = registry.track(createTelemetryCradleRingMaterial());
+  const defibArcMatA = registry.track(createDefibBiphasicArcMaterial(1.0));
+  const defibArcMatB = registry.track(createDefibBiphasicArcMaterial(2.7));
+
+  // ── 2. Continuous Sculpted Biventricular Myocardium Manifold (~6,336 tris) ──
+  const ventricleGeo = registry.track(new THREE.SphereGeometry(1, 66, 48));
   const posAttr = ventricleGeo.attributes.position as THREE.BufferAttribute;
   const vertexCount = posAttr.count;
   const ventricleBasePositions = new Float32Array(vertexCount * 3);
@@ -400,840 +463,710 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
   }
   ventricleGeo.computeVertexNormals();
 
-  const ventricleMesh = new THREE.Mesh(ventricleGeo, myocardiumMat);
+  const ventricleMesh = new THREE.Mesh(ventricleGeo, myocardiumShaderMat);
+  ventricleMesh.castShadow = true;
+  ventricleMesh.receiveShadow = true;
   ventricleMesh.renderOrder = 3;
+  ventricleMesh.userData = { hotspotId: 'left_ventricle', isHeroTarget: true };
   heartGroup.add(ventricleMesh);
+  raycastTargets.push(ventricleMesh);
 
-  // ── 3. Right Atrium & Auricle (Seamlessly nested into upper right base) ────
-  const rightAtriumGroup = new THREE.Group();
-  rightAtriumGroup.position.set(-0.52, 0.44, 0.02);
-
-  const raBodyGeo = new THREE.SphereGeometry(0.46, 36, 28);
-  raBodyGeo.scale(0.92, 1.08, 0.86);
-  const raBody = new THREE.Mesh(raBodyGeo, atriaMat);
-  raBody.renderOrder = 3;
-  rightAtriumGroup.add(raBody);
-
-  const raAuricleCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-0.04, 0.16, 0.2),
-    new THREE.Vector3(0.2, 0.16, 0.34),
-    new THREE.Vector3(0.34, 0.08, 0.32),
-  ]);
-  const raAuricle = new THREE.Mesh(
-    createTaperedTubeGeometry(raAuricleCurve, 18, 0.145, 0.085, 14),
-    atriaMat
-  );
-  raAuricle.renderOrder = 3;
-  rightAtriumGroup.add(raAuricle);
-  heartGroup.add(rightAtriumGroup);
-
-  // ── 4. Left Atrium, Auricle & 4 Pulmonary Veins ────────────────────────────
-  const leftAtriumGroup = new THREE.Group();
-  leftAtriumGroup.position.set(0.36, 0.54, -0.32);
-
-  const laBodyGeo = new THREE.SphereGeometry(0.44, 34, 26);
-  laBodyGeo.scale(1.06, 0.9, 0.82);
-  const laBody = new THREE.Mesh(laBodyGeo, atriaMat);
-  laBody.renderOrder = 3;
-  leftAtriumGroup.add(laBody);
-
-  const laAuricleCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.18, 0.02, 0.18),
-    new THREE.Vector3(0.32, -0.02, 0.42),
-    new THREE.Vector3(0.24, -0.06, 0.56),
-  ]);
-  const laAuricle = new THREE.Mesh(
-    createTaperedTubeGeometry(laAuricleCurve, 16, 0.135, 0.075, 14),
-    atriaMat
-  );
-  laAuricle.renderOrder = 3;
-  leftAtriumGroup.add(laAuricle);
-
-  const pvSpecs: Array<THREE.Vector3[]> = [
-    [new THREE.Vector3(0.24, 0.12, -0.1), new THREE.Vector3(0.68, 0.16, -0.2)],
-    [new THREE.Vector3(0.24, -0.12, -0.1), new THREE.Vector3(0.64, -0.16, -0.22)],
-    [new THREE.Vector3(-0.22, 0.1, -0.14), new THREE.Vector3(-0.62, 0.12, -0.26)],
-    [new THREE.Vector3(-0.22, -0.12, -0.14), new THREE.Vector3(-0.6, -0.16, -0.26)],
-  ];
-  for (const pts of pvSpecs) {
-    leftAtriumGroup.add(createVesselWithRim(pts, 0.072, aortaMat, lumenDarkMat, 14, true));
+  // ── 3. Internal Endocardial Cavity, Septum & Papillary Trabeculae (5,120 tris) ──
+  // Recessed cleanly inside the myocardial wall so X-Ray Cutaway reveals true chamber anatomy!
+  const endoParts: THREE.BufferGeometry[] = [];
+  const endoShell = new THREE.SphereGeometry(0.76, 38, 28);
+  const endoPos = endoShell.getAttribute('position');
+  for (let i = 0; i < endoPos.count; i++) {
+    const ux = endoPos.getX(i);
+    const uy = endoPos.getY(i);
+    const uz = endoPos.getZ(i);
+    const p = sculptVentricleVertex(ux, uy, uz).multiplyScalar(0.80);
+    // Sculpt trabeculae carneae inner ridges on posterior/septal wall
+    const trab = 1 + 0.045 * Math.sin(uy * 18.0 + ux * 11.0);
+    if (uz > 0.12) {
+      // Recessed open anterior window so cutaway looks directly into LV & RV chambers
+      p.z = Math.min(p.z, 0.06);
+    }
+    endoPos.setXYZ(i, p.x * trab, p.y, p.z * trab);
   }
+  endoShell.computeVertexNormals();
+  endoParts.push(endoShell);
+
+  // Muscular Interventricular Septum + Anterior/Posterior Papillary Muscles
+  const septumCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.08, 0.34, 0.04),
+    new THREE.Vector3(0.02, -0.26, 0.06),
+    new THREE.Vector3(0.22, -0.92, 0.08),
+  ]);
+  endoParts.push(createTaperedTubeGeometry(septumCurve, 26, 0.11, 0.065, 14));
+
+  const papCurveA = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.36, -0.78, -0.04),
+    new THREE.Vector3(0.32, -0.34, 0.02),
+  ]);
+  const papCurveB = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.24, -0.68, -0.02),
+    new THREE.Vector3(-0.18, -0.28, 0.04),
+  ]);
+  endoParts.push(createTaperedTubeGeometry(papCurveA, 14, 0.068, 0.036, 10));
+  endoParts.push(createTaperedTubeGeometry(papCurveB, 14, 0.062, 0.034, 10));
+
+  const endocardiumGeo = registry.track(mergeBufferGeometriesWithOptionalAttr(endoParts));
+  endocardiumGeo.setAttribute('uv2', endocardiumGeo.getAttribute('uv'));
+  const endocardiumMesh = new THREE.Mesh(endocardiumGeo, endocardiumPbrMat);
+  endocardiumMesh.userData.isHeroTarget = true;
+  heartGroup.add(endocardiumMesh);
+
+  // Delicate Mitral & Tricuspid Chordae Tendineae Filaments (1 batched LineSegments)
+  const chordaeVerts = new Float32Array([
+    0.32, -0.34, 0.02, 0.24, 0.16, -0.06,
+    0.32, -0.34, 0.02, 0.38, 0.15, 0.04,
+    0.32, -0.34, 0.02, 0.18, 0.18, 0.05,
+    -0.18, -0.28, 0.04, -0.26, 0.14, 0.06,
+    -0.18, -0.28, 0.04, -0.12, 0.16, 0.02,
+    -0.18, -0.28, 0.04, -0.30, 0.12, -0.06,
+  ]);
+  const chordaeGeo = registry.track(new THREE.BufferGeometry());
+  chordaeGeo.setAttribute('position', new THREE.BufferAttribute(chordaeVerts, 3));
+  const chordaeMat = registry.track(
+    new THREE.LineBasicMaterial({ color: 0xfde8ef, transparent: true, opacity: 0.72 }),
+  );
+  const chordaeLines = new THREE.LineSegments(chordaeGeo, chordaeMat);
+  heartGroup.add(chordaeLines);
+
+  // ── 4. Sculpted Organic Right & Left Atria + Pectinate Auricles (~6,200 tris) ──
+  const rightAtriumGroup = new THREE.Group();
+  rightAtriumGroup.position.set(-0.50, 0.45, 0.03);
+  const raGeo = registry.track(
+    mergeBufferGeometriesWithOptionalAttr([
+      buildSculptedAtriumGeometry(0.44, 0.50, 0.40, 1.0, 34, 24),
+      createTaperedTubeGeometry(
+        new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-0.02, 0.15, 0.18),
+          new THREE.Vector3(0.20, 0.16, 0.34),
+          new THREE.Vector3(0.35, 0.07, 0.31),
+        ]),
+        14,
+        0.15,
+        0.078,
+        12,
+      ),
+    ]),
+  );
+  const raMesh = new THREE.Mesh(raGeo, myocardiumShaderMat);
+  raMesh.castShadow = true;
+  raMesh.renderOrder = 3;
+  // Direct raycast on Right Atrium / SA Nodal Crest selects 'sa_node'
+  raMesh.userData = { hotspotId: 'sa_node', isHeroTarget: true };
+  rightAtriumGroup.add(raMesh);
+  heartGroup.add(rightAtriumGroup);
+  raycastTargets.push(raMesh);
+
+  const leftAtriumGroup = new THREE.Group();
+  leftAtriumGroup.position.set(0.36, 0.54, -0.30);
+  const laGeo = registry.track(
+    mergeBufferGeometriesWithOptionalAttr([
+      buildSculptedAtriumGeometry(0.46, 0.42, 0.38, -1.0, 34, 24),
+      createTaperedTubeGeometry(
+        new THREE.CatmullRomCurve3([
+          new THREE.Vector3(0.18, 0.02, 0.16),
+          new THREE.Vector3(0.33, -0.02, 0.40),
+          new THREE.Vector3(0.25, -0.06, 0.54),
+        ]),
+        14,
+        0.14,
+        0.072,
+        12,
+      ),
+    ]),
+  );
+  const laMesh = new THREE.Mesh(laGeo, myocardiumShaderMat);
+  laMesh.castShadow = true;
+  laMesh.renderOrder = 3;
+  laMesh.userData.isHeroTarget = true;
+  leftAtriumGroup.add(laMesh);
   heartGroup.add(leftAtriumGroup);
 
-  // ── 5. Ascending Aorta, Aortic Arch, 3 Great Arch Branches & Descending Aorta
-  const aortaGroup = new THREE.Group();
-  const aortaMainPts = [
-    new THREE.Vector3(-0.02, 0.24, 0.04),
-    new THREE.Vector3(-0.15, 0.72, 0.14),
-    new THREE.Vector3(-0.12, 1.18, 0.08),
-    new THREE.Vector3(0.08, 1.38, -0.05),
-    new THREE.Vector3(0.34, 1.24, -0.25),
-    new THREE.Vector3(0.38, 0.68, -0.48),
-    new THREE.Vector3(0.28, -0.16, -0.58),
-    new THREE.Vector3(0.2, -1.16, -0.6),
-  ];
-  aortaGroup.add(createVesselWithRim(aortaMainPts, 0.205, aortaMat, lumenDarkMat, 48, true));
-
-  // Branch 1: Brachiocephalic Trunk
-  aortaGroup.add(
-    createVesselWithRim(
+  // ── 5. Batched Ascending Aorta, Aortic Arch, 3 Great Vessels & Pulmonary Veins (~4,900 tris, 1 draw call!) ──
+  const arterialVesselGeos: THREE.BufferGeometry[] = [
+    ...buildOpenVesselGeometries(
       [
-        new THREE.Vector3(-0.12, 1.24, 0.03),
+        new THREE.Vector3(-0.02, 0.20, 0.04),
+        new THREE.Vector3(-0.15, 0.72, 0.14),
+        new THREE.Vector3(-0.12, 1.18, 0.08),
+        new THREE.Vector3(0.08, 1.38, -0.05),
+        new THREE.Vector3(0.34, 1.24, -0.25),
+        new THREE.Vector3(0.38, 0.68, -0.48),
+        new THREE.Vector3(0.28, -0.16, -0.58),
+        new THREE.Vector3(0.20, -1.12, -0.60),
+      ],
+      0.225,
+      0.175,
+      54,
+      24,
+      true,
+    ),
+    // Brachiocephalic Trunk
+    ...buildOpenVesselGeometries(
+      [
+        new THREE.Vector3(-0.12, 1.22, 0.04),
         new THREE.Vector3(-0.22, 1.56, 0.03),
         new THREE.Vector3(-0.29, 1.84, 0.0),
       ],
-      0.08,
-      aortaMat,
-      lumenDarkMat,
+      0.088,
+      0.074,
+      18,
       16,
-      true
-    )
-  );
-  // Branch 2: Left Common Carotid Artery
-  aortaGroup.add(
-    createVesselWithRim(
+      true,
+    ),
+    // Left Common Carotid
+    ...buildOpenVesselGeometries(
       [
-        new THREE.Vector3(0.06, 1.35, -0.04),
+        new THREE.Vector3(0.06, 1.33, -0.04),
         new THREE.Vector3(0.06, 1.66, -0.06),
-        new THREE.Vector3(0.05, 1.92, -0.08),
-      ],
-      0.062,
-      aortaMat,
-      lumenDarkMat,
-      16,
-      true
-    )
-  );
-  // Branch 3: Left Subclavian Artery
-  aortaGroup.add(
-    createVesselWithRim(
-      [
-        new THREE.Vector3(0.24, 1.28, -0.15),
-        new THREE.Vector3(0.32, 1.58, -0.18),
-        new THREE.Vector3(0.38, 1.84, -0.22),
+        new THREE.Vector3(0.05, 1.90, -0.08),
       ],
       0.068,
-      aortaMat,
-      lumenDarkMat,
+      0.058,
+      18,
       16,
-      true
-    )
-  );
-  heartGroup.add(aortaGroup);
-
-  // ── 6. Pulmonary Trunk & Left/Right Pulmonary Arteries (Venous Cobalt) ─────
-  const pulmonaryGroup = new THREE.Group();
-  pulmonaryGroup.add(
-    createVesselWithRim(
+      true,
+    ),
+    // Left Subclavian
+    ...buildOpenVesselGeometries(
       [
-        new THREE.Vector3(-0.16, 0.22, 0.48),
-        new THREE.Vector3(-0.04, 0.62, 0.42),
-        new THREE.Vector3(0.12, 0.9, 0.2),
+        new THREE.Vector3(0.24, 1.26, -0.15),
+        new THREE.Vector3(0.32, 1.58, -0.18),
+        new THREE.Vector3(0.38, 1.82, -0.22),
       ],
-      0.18,
-      venousMat,
-      lumenDarkMat,
-      24,
-      false
-    )
+      0.072,
+      0.060,
+      18,
+      16,
+      true,
+    ),
+    // 4 Pulmonary Veins entering Left Atrium
+    ...buildOpenVesselGeometries(
+      [new THREE.Vector3(0.58, 0.66, -0.40), new THREE.Vector3(1.02, 0.70, -0.50)],
+      0.074,
+      0.068,
+      12,
+      14,
+      true,
+    ),
+    ...buildOpenVesselGeometries(
+      [new THREE.Vector3(0.58, 0.42, -0.40), new THREE.Vector3(0.98, 0.38, -0.52)],
+      0.074,
+      0.068,
+      12,
+      14,
+      true,
+    ),
+    ...buildOpenVesselGeometries(
+      [new THREE.Vector3(0.14, 0.64, -0.44), new THREE.Vector3(-0.24, 0.66, -0.56)],
+      0.072,
+      0.066,
+      12,
+      14,
+      true,
+    ),
+    ...buildOpenVesselGeometries(
+      [new THREE.Vector3(0.14, 0.42, -0.44), new THREE.Vector3(-0.22, 0.38, -0.56)],
+      0.072,
+      0.066,
+      12,
+      14,
+      true,
+    ),
+  ];
+  const aortaMergedGeo = registry.track(
+    mergeBufferGeometriesWithOptionalAttr(arterialVesselGeos),
   );
-  pulmonaryGroup.add(
-    createVesselWithRim(
+  const aortaGroup = new THREE.Group();
+  const aortaMesh = new THREE.Mesh(aortaMergedGeo, aortaPbrMat);
+  aortaMesh.castShadow = true;
+  aortaMesh.userData = { hotspotId: 'aortic_arch', isHeroTarget: true };
+  aortaGroup.add(aortaMesh);
+  heartGroup.add(aortaGroup);
+  raycastTargets.push(aortaMesh);
+
+  // ── 6. Batched Pulmonary Artery Trunk + L/R Branches + SVC & IVC (~3,800 tris, 1 draw call!) ──
+  const venousVesselGeos: THREE.BufferGeometry[] = [
+    ...buildOpenVesselGeometries(
       [
-        new THREE.Vector3(0.1, 0.9, 0.18),
+        new THREE.Vector3(-0.16, 0.20, 0.46),
+        new THREE.Vector3(-0.04, 0.62, 0.42),
+        new THREE.Vector3(0.10, 0.90, 0.19),
+      ],
+      0.195,
+      0.172,
+      26,
+      20,
+      false,
+    ),
+    ...buildOpenVesselGeometries(
+      [
+        new THREE.Vector3(0.08, 0.90, 0.18),
         new THREE.Vector3(0.54, 0.89, 0.08),
         new THREE.Vector3(0.95, 0.84, -0.04),
       ],
-      0.12,
-      venousMat,
-      lumenDarkMat,
-      20,
-      true
-    )
-  );
-  pulmonaryGroup.add(
-    createVesselWithRim(
+      0.132,
+      0.112,
+      22,
+      18,
+      true,
+    ),
+    ...buildOpenVesselGeometries(
       [
         new THREE.Vector3(0.06, 0.89, 0.12),
         new THREE.Vector3(-0.36, 0.85, -0.12),
         new THREE.Vector3(-0.88, 0.82, -0.22),
       ],
-      0.118,
-      venousMat,
-      lumenDarkMat,
-      20,
-      true
-    )
-  );
-  heartGroup.add(pulmonaryGroup);
-
-  // ── 7. Superior Vena Cava (SVC) + Brachiocephalic Venous Fork & IVC ───────
-  const venaCavaGroup = new THREE.Group();
-  venaCavaGroup.add(
-    createVesselWithRim(
+      0.130,
+      0.110,
+      22,
+      18,
+      true,
+    ),
+    // Superior Vena Cava + Brachiocephalic Venous Fork
+    ...buildOpenVesselGeometries(
       [
         new THREE.Vector3(-0.56, 0.56, 0.02),
         new THREE.Vector3(-0.62, 1.08, -0.02),
         new THREE.Vector3(-0.62, 1.48, -0.04),
       ],
-      0.148,
-      venousMat,
-      lumenDarkMat,
-      22,
-      false
-    )
-  );
-  venaCavaGroup.add(
-    createVesselWithRim(
+      0.156,
+      0.142,
+      24,
+      18,
+      false,
+    ),
+    ...buildOpenVesselGeometries(
       [
         new THREE.Vector3(-0.62, 1.44, -0.04),
         new THREE.Vector3(-0.74, 1.66, -0.04),
-        new THREE.Vector3(-0.82, 1.84, -0.04),
+        new THREE.Vector3(-0.82, 1.82, -0.04),
       ],
-      0.1,
-      venousMat,
-      lumenDarkMat,
+      0.104,
+      0.092,
       14,
-      true
-    )
-  );
-  venaCavaGroup.add(
-    createVesselWithRim(
+      14,
+      true,
+    ),
+    ...buildOpenVesselGeometries(
       [
-        new THREE.Vector3(-0.6, 1.44, -0.02),
+        new THREE.Vector3(-0.60, 1.44, -0.02),
         new THREE.Vector3(-0.48, 1.65, 0.03),
-        new THREE.Vector3(-0.38, 1.79, 0.06),
+        new THREE.Vector3(-0.38, 1.78, 0.06),
       ],
-      0.095,
-      venousMat,
-      lumenDarkMat,
+      0.098,
+      0.086,
       14,
-      true
-    )
-  );
-  venaCavaGroup.add(
-    createVesselWithRim(
+      14,
+      true,
+    ),
+    // Inferior Vena Cava
+    ...buildOpenVesselGeometries(
       [
         new THREE.Vector3(-0.52, 0.04, -0.26),
         new THREE.Vector3(-0.52, -0.62, -0.38),
-        new THREE.Vector3(-0.5, -1.06, -0.44),
+        new THREE.Vector3(-0.50, -1.04, -0.44),
       ],
-      0.14,
-      venousMat,
-      lumenDarkMat,
+      0.148,
+      0.138,
       18,
-      true
-    )
+      18,
+      true,
+    ),
+  ];
+  const venousMergedGeo = registry.track(
+    mergeBufferGeometriesWithOptionalAttr(venousVesselGeos),
   );
-  heartGroup.add(venaCavaGroup);
+  const venousMesh = new THREE.Mesh(venousMergedGeo, venousPbrMat);
+  venousMesh.castShadow = true;
+  venousMesh.userData.isHeroTarget = true;
+  heartGroup.add(venousMesh);
 
-  // ── 8. Tapered Epicardial Coronary Arterial Tree (LAD, Diagonals, LCx, RCA) ─
-  const coronaryGroup = new THREE.Group();
-  const addTaperedCoronary = (
+  // ── 7. Batched Epicardial Coronary Arterial Tree (LAD, D1, D2, LCx, RCA — 1 draw call!) ──
+  const buildCoronaryBranch = (
     coords: Array<[number, number, number]>,
-    radiusStart: number,
-    radiusEnd: number,
-    mat: THREE.Material,
-    offset = 0.018
+    rStart: number,
+    rEnd: number,
+    segs = 28,
   ) => {
-    const pts = coords.map(([ux, uy, uz]) =>
-      sampleVentricleSurface(ux, uy, uz, offset)
-    );
-    const curve = new THREE.CatmullRomCurve3(pts);
-    const mesh = new THREE.Mesh(
-      createTaperedTubeGeometry(curve, 28, radiusStart, radiusEnd, 10),
-      mat
-    );
-    mesh.renderOrder = 4;
-    coronaryGroup.add(mesh);
+    const pts = coords.map(([ux, uy, uz]) => sampleVentricleSurface(ux, uy, uz, 0.019));
+    return createTaperedTubeGeometry(new THREE.CatmullRomCurve3(pts), segs, rStart, rEnd, 10);
   };
 
-  // Left Anterior Descending (LAD) snugly coursing down anterior interventricular sulcus
-  addTaperedCoronary(
-    [
-      [-0.08, 0.62, 0.78],
-      [-0.06, 0.34, 0.94],
-      [0.02, 0.0, 1.0],
-      [0.09, -0.38, 0.92],
-      [0.14, -0.72, 0.68],
-      [0.12, -0.94, 0.32],
-    ],
-    0.028,
-    0.008,
-    coronaryArteryMat
-  );
-  // LAD Diagonal 1 (D1) & fine sub-branch
-  addTaperedCoronary(
-    [
-      [-0.04, 0.28, 0.95],
-      [0.24, 0.14, 0.96],
-      [0.52, -0.1, 0.84],
-      [0.74, -0.38, 0.56],
-    ],
-    0.019,
-    0.006,
-    coronaryArteryMat
-  );
-  addTaperedCoronary(
-    [
-      [0.26, 0.12, 0.95],
-      [0.44, 0.04, 0.89],
-      [0.64, -0.06, 0.76],
-    ],
-    0.012,
-    0.004,
-    coronaryArteryMat
-  );
-  // LAD Diagonal 2 (D2)
-  addTaperedCoronary(
-    [
-      [0.05, -0.12, 0.98],
-      [0.32, -0.28, 0.9],
-      [0.54, -0.54, 0.66],
-    ],
-    0.016,
-    0.005,
-    coronaryArteryMat
-  );
-  // Left Circumflex (LCx) + Obtuse Marginal (OM1)
-  addTaperedCoronary(
-    [
-      [0.08, 0.62, 0.76],
-      [0.56, 0.56, 0.6],
-      [0.88, 0.44, 0.16],
-      [0.86, 0.28, -0.44],
-      [0.52, 0.05, -0.84],
-    ],
-    0.022,
-    0.007,
-    coronaryArteryMat
-  );
-  addTaperedCoronary(
-    [
-      [0.86, 0.42, 0.24],
-      [0.92, 0.04, 0.38],
-      [0.82, -0.42, 0.36],
-    ],
-    0.015,
-    0.005,
-    coronaryArteryMat
-  );
-  // Right Coronary Artery (RCA) + Acute Marginal Branch
-  addTaperedCoronary(
-    [
-      [-0.24, 0.56, 0.78],
-      [-0.66, 0.4, 0.62],
-      [-0.9, 0.12, 0.38],
-      [-0.86, -0.24, 0.02],
-      [-0.64, -0.5, -0.56],
-    ],
-    0.022,
-    0.007,
-    coronaryArteryMat
-  );
-  addTaperedCoronary(
-    [
-      [-0.84, 0.14, 0.5],
-      [-0.62, -0.22, 0.74],
-      [-0.26, -0.56, 0.78],
-    ],
-    0.014,
-    0.004,
-    coronaryArteryMat
-  );
-  // Great Cardiac Vein parallel to LAD
-  addTaperedCoronary(
-    [
-      [-0.14, 0.58, 0.8],
-      [-0.12, 0.28, 0.95],
-      [-0.04, -0.06, 0.99],
-      [0.03, -0.44, 0.88],
-      [0.08, -0.76, 0.64],
-    ],
-    0.016,
-    0.005,
-    coronaryVeinMat,
-    0.015
-  );
-  heartGroup.add(coronaryGroup);
-
-  // ── 9. Luminous Electrical Conduction System (SA -> AV -> His -> Purkinje) ─
-  // Rendered with subtle translucent glass visibility in NSR and full holographic blaze in X-RAY
-  const conductionGroup = new THREE.Group();
-
-  const saNodeMat = new THREE.MeshBasicMaterial({
-    color: 0xfde047,
-    transparent: true,
-    opacity: 0.98,
-    depthTest: false,
-  });
-  const avNodeMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
-    transparent: true,
-    opacity: 0.98,
-    depthTest: false,
-  });
-  const nodeHaloMat = new THREE.MeshBasicMaterial({
-    color: 0xfbbf24,
-    transparent: true,
-    opacity: 0.5,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    depthTest: false,
-  });
-  const avHaloMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
-    transparent: true,
-    opacity: 0.5,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    depthTest: false,
-  });
-
-  const conductionTractMat = new THREE.MeshStandardMaterial({
-    color: 0xfef08a,
-    emissive: new THREE.Color(0xf59e0b),
-    emissiveIntensity: 1.6,
-    roughness: 0.15,
-    transparent: true,
-    opacity: 0.68,
-    depthTest: false,
-    depthWrite: false,
-  });
-
-  const purkinjeMat = new THREE.MeshStandardMaterial({
-    color: 0x67e8f9,
-    emissive: new THREE.Color(0x06b6d4),
-    emissiveIntensity: 1.85,
-    roughness: 0.12,
-    transparent: true,
-    opacity: 0.62,
-    depthTest: false,
-    depthWrite: false,
-  });
-
-  const saPos = new THREE.Vector3(-0.56, 0.58, 0.2);
-  const avPos = new THREE.Vector3(-0.12, 0.28, 0.12);
-  const hisPos = new THREE.Vector3(-0.01, 0.02, 0.12);
-
-  const saNodeMesh = new THREE.Mesh(new THREE.SphereGeometry(0.056, 16, 16), saNodeMat);
-  saNodeMesh.position.copy(saPos);
-  saNodeMesh.renderOrder = 6;
-  conductionGroup.add(saNodeMesh);
-
-  const saNodeHalo = new THREE.Mesh(
-    new THREE.RingGeometry(0.075, 0.105, 24),
-    nodeHaloMat
-  );
-  saNodeHalo.position.copy(saPos);
-  saNodeHalo.renderOrder = 6;
-  conductionGroup.add(saNodeHalo);
-
-  const avNodeMesh = new THREE.Mesh(new THREE.SphereGeometry(0.052, 16, 16), avNodeMat);
-  avNodeMesh.position.copy(avPos);
-  avNodeMesh.renderOrder = 6;
-  conductionGroup.add(avNodeMesh);
-
-  const avNodeHalo = new THREE.Mesh(
-    new THREE.RingGeometry(0.068, 0.095, 24),
-    avHaloMat
-  );
-  avNodeHalo.position.copy(avPos);
-  avNodeHalo.renderOrder = 6;
-  conductionGroup.add(avNodeHalo);
-
-  const internodalCurves = [
-    new THREE.CatmullRomCurve3([saPos, new THREE.Vector3(-0.35, 0.54, 0.24), avPos]),
-    new THREE.CatmullRomCurve3([saPos, new THREE.Vector3(-0.38, 0.42, 0.22), avPos]),
-    new THREE.CatmullRomCurve3([saPos, new THREE.Vector3(-0.34, 0.46, 0.04), avPos]),
+  const coronaryGeos: THREE.BufferGeometry[] = [
+    // Left Anterior Descending (LAD)
+    buildCoronaryBranch(
+      [
+        [-0.08, 0.62, 0.78],
+        [-0.06, 0.34, 0.94],
+        [0.02, 0.0, 1.0],
+        [0.09, -0.38, 0.92],
+        [0.14, -0.72, 0.68],
+        [0.12, -0.94, 0.32],
+      ],
+      0.030,
+      0.008,
+      32,
+    ),
+    // Diagonal D1 & sub-branch
+    buildCoronaryBranch(
+      [
+        [-0.04, 0.28, 0.95],
+        [0.24, 0.14, 0.96],
+        [0.52, -0.10, 0.84],
+        [0.74, -0.38, 0.56],
+      ],
+      0.020,
+      0.006,
+      24,
+    ),
+    buildCoronaryBranch(
+      [
+        [0.26, 0.12, 0.95],
+        [0.44, 0.04, 0.89],
+        [0.64, -0.06, 0.76],
+      ],
+      0.013,
+      0.004,
+      16,
+    ),
+    // Diagonal D2
+    buildCoronaryBranch(
+      [
+        [0.05, -0.12, 0.98],
+        [0.32, -0.28, 0.90],
+        [0.54, -0.54, 0.66],
+      ],
+      0.017,
+      0.005,
+      20,
+    ),
+    // Left Circumflex (LCx) + OM1
+    buildCoronaryBranch(
+      [
+        [0.08, 0.62, 0.76],
+        [0.56, 0.56, 0.60],
+        [0.88, 0.44, 0.16],
+        [0.86, 0.28, -0.44],
+        [0.52, 0.05, -0.84],
+      ],
+      0.024,
+      0.007,
+      28,
+    ),
+    buildCoronaryBranch(
+      [
+        [0.86, 0.42, 0.24],
+        [0.92, 0.04, 0.38],
+        [0.82, -0.42, 0.36],
+      ],
+      0.016,
+      0.005,
+      20,
+    ),
+    // Right Coronary Artery (RCA) + Acute Marginal
+    buildCoronaryBranch(
+      [
+        [-0.24, 0.56, 0.78],
+        [-0.66, 0.40, 0.62],
+        [-0.90, 0.12, 0.38],
+        [-0.86, -0.24, 0.02],
+        [-0.64, -0.50, -0.56],
+      ],
+      0.024,
+      0.007,
+      28,
+    ),
+    buildCoronaryBranch(
+      [
+        [-0.84, 0.14, 0.50],
+        [-0.62, -0.22, 0.74],
+        [-0.26, -0.56, 0.78],
+      ],
+      0.015,
+      0.005,
+      20,
+    ),
   ];
-  for (const curve of internodalCurves) {
-    const tract = new THREE.Mesh(
-      new THREE.TubeGeometry(curve, 18, 0.014, 8, false),
-      conductionTractMat
-    );
-    tract.renderOrder = 5;
-    conductionGroup.add(tract);
-  }
+  const coronaryMergedGeo = registry.track(
+    mergeBufferGeometriesWithOptionalAttr(coronaryGeos),
+  );
+  const coronaryMesh = new THREE.Mesh(coronaryMergedGeo, coronaryShaderMat);
+  coronaryMesh.renderOrder = 4;
+  coronaryMesh.userData = { hotspotId: 'coronary_lad', isHeroTarget: true };
+  heartGroup.add(coronaryMesh);
+  raycastTargets.push(coronaryMesh);
 
-  const purkinjeCurves: THREE.CatmullRomCurve3[] = [
-    new THREE.CatmullRomCurve3([
-      avPos,
-      hisPos,
-      new THREE.Vector3(0.12, -0.45, 0.22),
-      new THREE.Vector3(0.32, -0.94, 0.22),
-      new THREE.Vector3(0.62, -0.58, 0.3),
-      new THREE.Vector3(0.7, -0.06, 0.24),
-    ]),
-    new THREE.CatmullRomCurve3([
-      avPos,
-      hisPos,
-      new THREE.Vector3(0.16, -0.44, -0.02),
-      new THREE.Vector3(0.34, -0.92, -0.08),
-      new THREE.Vector3(0.62, -0.52, -0.22),
-      new THREE.Vector3(0.64, 0.02, -0.24),
-    ]),
-    new THREE.CatmullRomCurve3([
-      avPos,
-      hisPos,
-      new THREE.Vector3(0.08, -0.5, 0.34),
-      new THREE.Vector3(0.28, -1.0, 0.2),
-      new THREE.Vector3(0.46, -0.64, 0.4),
-    ]),
-    new THREE.CatmullRomCurve3([
-      avPos,
-      hisPos,
-      new THREE.Vector3(-0.14, -0.42, 0.22),
-      new THREE.Vector3(0.02, -0.84, 0.3),
-      new THREE.Vector3(-0.36, -0.56, 0.38),
-      new THREE.Vector3(-0.54, -0.08, 0.32),
-    ]),
-    new THREE.CatmullRomCurve3([
-      avPos,
-      hisPos,
-      new THREE.Vector3(-0.18, -0.38, 0.06),
-      new THREE.Vector3(-0.38, -0.68, 0.04),
-      new THREE.Vector3(-0.56, -0.26, -0.1),
-    ]),
+  // ── 8. Continuous Subendocardial SA -> AV -> His -> Purkinje Arborization (1 draw call!) ──
+  const saPos = new THREE.Vector3(-0.56, 0.58, 0.20);
+  const avPos = new THREE.Vector3(-0.11, 0.28, 0.11);
+  const hisPos = new THREE.Vector3(-0.01, 0.02, 0.11);
+
+  const conductionGeos: THREE.BufferGeometry[] = [
+    // SA Pacemaker Crest -> 3 Internodal Tracts (phase 0.00 -> 0.34)
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([saPos, new THREE.Vector3(-0.35, 0.54, 0.24), avPos]),
+      20, 0.024, 0.015, 10, [0.0, 0.34],
+    ),
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([saPos, new THREE.Vector3(-0.38, 0.42, 0.21), avPos]),
+      20, 0.020, 0.014, 10, [0.0, 0.34],
+    ),
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([saPos, new THREE.Vector3(-0.34, 0.46, 0.04), avPos]),
+      20, 0.020, 0.014, 10, [0.0, 0.34],
+    ),
+    // Bundle of His -> Left & Right Bundle Branches -> Purkinje Subendocardial Tree (phase 0.32 -> 1.00)
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([
+        avPos, hisPos,
+        new THREE.Vector3(0.12, -0.45, 0.16),
+        new THREE.Vector3(0.30, -0.92, 0.16),
+        new THREE.Vector3(0.58, -0.56, 0.22),
+        new THREE.Vector3(0.66, -0.06, 0.18),
+      ]),
+      34, 0.022, 0.009, 10, [0.32, 1.0],
+    ),
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([
+        avPos, hisPos,
+        new THREE.Vector3(0.16, -0.44, -0.02),
+        new THREE.Vector3(0.32, -0.90, -0.08),
+        new THREE.Vector3(0.58, -0.50, -0.20),
+        new THREE.Vector3(0.62, 0.02, -0.22),
+      ]),
+      34, 0.020, 0.009, 10, [0.32, 1.0],
+    ),
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([
+        avPos, hisPos,
+        new THREE.Vector3(0.08, -0.50, 0.24),
+        new THREE.Vector3(0.26, -0.96, 0.16),
+        new THREE.Vector3(0.44, -0.62, 0.30),
+      ]),
+      28, 0.018, 0.008, 10, [0.34, 1.0],
+    ),
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([
+        avPos, hisPos,
+        new THREE.Vector3(-0.14, -0.42, 0.18),
+        new THREE.Vector3(0.02, -0.82, 0.22),
+        new THREE.Vector3(-0.34, -0.54, 0.28),
+        new THREE.Vector3(-0.50, -0.08, 0.24),
+      ]),
+      32, 0.020, 0.009, 10, [0.34, 1.0],
+    ),
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([
+        avPos, hisPos,
+        new THREE.Vector3(-0.18, -0.38, 0.04),
+        new THREE.Vector3(-0.36, -0.66, 0.02),
+        new THREE.Vector3(-0.52, -0.24, -0.10),
+      ]),
+      26, 0.018, 0.008, 10, [0.36, 1.0],
+    ),
   ];
+  const purkinjeMergedGeo = registry.track(
+    mergeBufferGeometriesWithOptionalAttr(conductionGeos, 'aPathPhase'),
+  );
+  const purkinjeMesh = new THREE.Mesh(purkinjeMergedGeo, purkinjeShaderMat);
+  purkinjeMesh.renderOrder = 6;
+  purkinjeMesh.userData.isHeroTarget = true;
+  heartGroup.add(purkinjeMesh);
 
-  for (const curve of purkinjeCurves) {
-    const branch = new THREE.Mesh(
-      new THREE.TubeGeometry(curve, 32, 0.015, 8, false),
-      purkinjeMat
-    );
-    branch.renderOrder = 5;
-    conductionGroup.add(branch);
-  }
+  // ── 9. Grounded Surgical Diagnostic Telemetry Cradle & Rear C-Arm Biplane Arch (~5,600 tris) ──
+  const cradleGroup = new THREE.Group();
+  cradleGroup.position.y = -1.62;
 
-  const orbGeo = new THREE.SphereGeometry(0.044, 12, 12);
-  const orbGoldMat = new THREE.MeshBasicMaterial({
-    color: 0xfef08a,
-    transparent: true,
-    opacity: 0.96,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    depthTest: false,
-  });
-  const orbCyanMat = new THREE.MeshBasicMaterial({
-    color: 0x67e8f9,
-    transparent: true,
-    opacity: 0.98,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    depthTest: false,
-  });
+  // Grounded Operating Room Plinth Deck (receives soft shadow from beating heart)
+  const plinthPoints = [
+    new THREE.Vector2(0.0, -0.14),
+    new THREE.Vector2(2.65, -0.14),
+    new THREE.Vector2(2.65, -0.04),
+    new THREE.Vector2(2.42, 0.02),
+    new THREE.Vector2(2.05, 0.02),
+    new THREE.Vector2(1.98, -0.01),
+    new THREE.Vector2(0.0, -0.01),
+  ];
+  const plinthGeo = registry.track(new THREE.LatheGeometry(plinthPoints, 64));
+  normalizeWorldBoxUvs(plinthGeo, 0.38);
+  const plinthMesh = new THREE.Mesh(plinthGeo, theaterDeckMat);
+  plinthMesh.receiveShadow = true;
+  cradleGroup.add(plinthMesh);
 
-  const conductionOrbs: CardiacSceneRig['conductionOrbs'] = [];
-  internodalCurves.forEach((curve) => {
-    const mesh = new THREE.Mesh(orbGeo, orbGoldMat);
-    mesh.renderOrder = 7;
-    conductionGroup.add(mesh);
-    conductionOrbs.push({ mesh, curve, phaseStart: 0.0, phaseEnd: 0.36 });
-  });
-  purkinjeCurves.forEach((curve) => {
-    const mesh = new THREE.Mesh(orbGeo, orbCyanMat);
-    mesh.renderOrder = 7;
-    conductionGroup.add(mesh);
-    conductionOrbs.push({ mesh, curve, phaseStart: 0.3, phaseEnd: 1.0 });
-  });
+  // Machined Brushed-Titanium Diagnostic Cradle Bezel + Rear C-Arm Gantry Arch (merged!)
+  const titaniumParts: THREE.BufferGeometry[] = [];
+  const bezelPoints = [
+    new THREE.Vector2(0.86, 0.0),
+    new THREE.Vector2(0.95, 0.05),
+    new THREE.Vector2(1.04, 0.03),
+    new THREE.Vector2(1.96, 0.03),
+    new THREE.Vector2(2.04, 0.09),
+    new THREE.Vector2(2.16, 0.08),
+    new THREE.Vector2(2.22, 0.01),
+    new THREE.Vector2(0.86, 0.0),
+  ];
+  const bezelGeo = new THREE.LatheGeometry(bezelPoints, 64);
+  normalizeWorldBoxUvs(bezelGeo, 0.55);
+  titaniumParts.push(bezelGeo);
 
-  heartGroup.add(conductionGroup);
-
-  // ── 10. Twin Sculpted Biphasic Defibrillator Paddles + 3D Lightning Arcs ───
-  const paddleBodyMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.28,
-    metalness: 0.72,
-  });
-  const paddlePlateMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    emissive: new THREE.Color(0x0284c7),
-    emissiveIntensity: 0.25,
-    roughness: 0.14,
-    metalness: 0.95,
-  });
-  const paddleLedMat = new THREE.MeshStandardMaterial({
-    color: 0xfbbf24,
-    emissive: new THREE.Color(0xf59e0b),
-    emissiveIntensity: 1.2,
-    roughness: 0.18,
-  });
-
-  const createDefibPaddle = (isSternum: boolean): THREE.Group => {
-    const g = new THREE.Group();
-    const plate = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.35, 0.08, 28),
-      paddlePlateMat
-    );
-    plate.rotation.z = Math.PI * 0.5;
-    g.add(plate);
-
-    const housing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.29, 0.34, 0.22, 28),
-      paddleBodyMat
-    );
-    housing.rotation.z = Math.PI * 0.5;
-    housing.position.x = isSternum ? -0.14 : 0.14;
-    g.add(housing);
-
-    const ledRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.315, 0.028, 12, 28),
-      paddleLedMat
-    );
-    ledRing.rotation.y = Math.PI * 0.5;
-    ledRing.position.x = isSternum ? -0.05 : 0.05;
-    g.add(ledRing);
-
-    const handle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.14, 0.44),
-      paddleBodyMat
-    );
-    handle.position.x = isSternum ? -0.35 : 0.35;
-    g.add(handle);
-
-    return g;
-  };
-
-  const sternumPaddle = createDefibPaddle(true);
-  sternumPaddle.position.set(-2.5, 0.76, 0.28);
-  sternumPaddle.rotation.z = -0.32;
-  sternumPaddle.visible = false;
-  rootGroup.add(sternumPaddle);
-
-  const apexPaddle = createDefibPaddle(false);
-  apexPaddle.position.set(2.5, -0.72, 0.28);
-  apexPaddle.rotation.z = -0.32;
-  apexPaddle.visible = false;
-  rootGroup.add(apexPaddle);
-
-  // Blazing 3D Electric Lightning Arcs (5 dynamic jagged line filaments + glowing plasma core tube!)
-  const lightningGroup = new THREE.Group();
-  const lightningBolts: CardiacSceneRig['lightningBolts'] = [];
-  const BOLT_SEGMENTS = 21;
-
-  for (let b = 0; b < 6; b++) {
-    const positions = new Float32Array(BOLT_SEGMENTS * 3);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const isCore = b < 2;
-    const coreMat = new THREE.LineBasicMaterial({
-      color: isCore ? 0xffffff : b < 4 ? 0x67e8f9 : 0x38bdf8,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthTest: false,
-    });
-    const line = new THREE.Line(geo, coreMat);
-    line.renderOrder = 11;
-    lightningGroup.add(line);
-    lightningBolts.push({
-      line,
-      positions,
-      coreMat,
-      jitterScale: isCore ? 0.22 : 0.42 + b * 0.06,
-      phaseOffset: b * 1.91,
-    });
-  }
-
-  // Glowing electric core beam + secondary plasma arc connecting Sternum -> Myocardium -> Apex!
-  const lightningCoreTubeMat = new THREE.MeshBasicMaterial({
-    color: 0xffffff,
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const lightningOuterTubeMat = new THREE.MeshBasicMaterial({
-    color: 0x22d3ee,
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const initArcCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(-1.4, 0.5, 0.3),
-    new THREE.Vector3(0, 0.05, 0.45),
-    new THREE.Vector3(1.4, -0.5, 0.3),
+  // Rear Biplane C-Arm Imaging Arch (sweeps behind heart at z = -1.45 so 0% foreground occlusion!)
+  const cArmCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.0, 0.04, -1.95),
+    new THREE.Vector3(0.0, 0.95, -2.18),
+    new THREE.Vector3(0.0, 2.25, -1.95),
+    new THREE.Vector3(0.0, 3.35, -1.10),
+    new THREE.Vector3(0.0, 3.68, -0.15),
   ]);
-  const lightningCoreTube = new THREE.Mesh(
-    new THREE.TubeGeometry(initArcCurve, 24, 0.045, 8, false),
-    lightningCoreTubeMat
+  const cArmGeo = createTaperedTubeGeometry(cArmCurve, 38, 0.105, 0.072, 16);
+  normalizeWorldBoxUvs(cArmGeo, 0.55);
+  titaniumParts.push(cArmGeo);
+
+  // Rear C-Arm Bolted Base Mounting Flange + Upper Flat-Panel Detector Detector Cowl
+  const flangeGeo = new THREE.CylinderGeometry(0.24, 0.30, 0.14, 24);
+  flangeGeo.translate(0, 0.08, -1.95);
+  normalizeWorldBoxUvs(flangeGeo, 0.6);
+  titaniumParts.push(flangeGeo);
+
+  const detectorGeo = new THREE.CylinderGeometry(0.38, 0.44, 0.11, 32);
+  detectorGeo.rotateX(0.32);
+  detectorGeo.translate(0, 3.66, -0.14);
+  normalizeWorldBoxUvs(detectorGeo, 0.6);
+  titaniumParts.push(detectorGeo);
+
+  // Left & Right Turret Mounting Flanges on Cradle Rim for Articulated Defib Gantry Booms
+  const leftTurretFlange = new THREE.CylinderGeometry(0.16, 0.21, 0.12, 24);
+  leftTurretFlange.translate(-1.98, 0.09, 0.24);
+  normalizeWorldBoxUvs(leftTurretFlange, 0.6);
+  titaniumParts.push(leftTurretFlange);
+
+  const rightTurretFlange = new THREE.CylinderGeometry(0.16, 0.21, 0.12, 24);
+  rightTurretFlange.translate(1.98, 0.09, 0.24);
+  normalizeWorldBoxUvs(rightTurretFlange, 0.6);
+  titaniumParts.push(rightTurretFlange);
+
+  const cradleTitaniumGeo = registry.track(
+    mergeBufferGeometriesWithOptionalAttr(titaniumParts),
   );
-  lightningCoreTube.renderOrder = 11;
-  lightningGroup.add(lightningCoreTube);
+  const cradleTitaniumMesh = new THREE.Mesh(cradleTitaniumGeo, surgicalTitaniumMat);
+  cradleTitaniumMesh.castShadow = true;
+  cradleTitaniumMesh.receiveShadow = true;
+  cradleGroup.add(cradleTitaniumMesh);
 
-  const lightningOuterTube = new THREE.Mesh(
-    new THREE.TubeGeometry(initArcCurve, 24, 0.095, 8, false),
-    lightningOuterTubeMat
-  );
-  lightningOuterTube.renderOrder = 10;
-  lightningGroup.add(lightningOuterTube);
+  // Live GPU Radial ECG P-QRS-T Sweep Halo Disc (`TelemetryCradleRingGLSL`)
+  const ringDiscGeo = registry.track(new THREE.RingGeometry(0.84, 2.02, 80, 2));
+  const ringDiscMesh = new THREE.Mesh(ringDiscGeo, cradleRingShaderMat);
+  ringDiscMesh.rotation.x = -Math.PI * 0.5;
+  ringDiscMesh.position.y = 0.048;
+  ringDiscMesh.renderOrder = 5;
+  cradleGroup.add(ringDiscMesh);
 
-  // Blazing electric contact flares on Sternum & Apex electrodes during 200J discharge
-  const flareGeo = new THREE.SphereGeometry(0.24, 16, 16);
-  const flareMat = new THREE.MeshBasicMaterial({
-    color: 0x67e8f9,
-    transparent: true,
-    opacity: 0,
-    blending: THREE.AdditiveBlending,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const sternumFlare = new THREE.Mesh(flareGeo, flareMat);
-  sternumFlare.renderOrder = 11;
-  lightningGroup.add(sternumFlare);
-  const apexFlare = new THREE.Mesh(flareGeo, flareMat);
-  apexFlare.renderOrder = 11;
-  lightningGroup.add(apexFlare);
+  rootGroup.add(cradleGroup);
 
-  rootGroup.add(lightningGroup);
+  // ── 10. Grounded Articulated Twin-Paddle 200J Biphasic Defibrillator Gantry ──
+  // Bolted cleanly into the left/right turret flanges on the Telemetry Cradle (Rule 4!)
+  const createArticulatedPaddleBoom = (side: -1 | 1): { pivot: THREE.Group; electrodeTip: THREE.Object3D } => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 1.98, -1.52, 0.24);
 
-  // Expanding 3D Biphasic Shockwave Ring
-  const shockwaveMat = new THREE.MeshBasicMaterial({
-    color: 0x67e8f9,
-    transparent: true,
-    opacity: 0,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const shockwaveRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.8, 1.0, 48),
-    shockwaveMat
-  );
-  shockwaveRing.renderOrder = 9;
-  rootGroup.add(shockwaveRing);
+    // Curved articulated surgical boom arm + ergonomic Lathe-sculpted electrode housing
+    const boomCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(side * 0.18, 0.85, 0.08),
+      new THREE.Vector3(-side * 0.18, 1.68, 0.04),
+      new THREE.Vector3(-side * 0.52, side < 0 ? 2.12 : 1.18, 0.0),
+    ]);
+    const boomGeo = registry.track(createTaperedTubeGeometry(boomCurve, 26, 0.058, 0.038, 14));
+    normalizeWorldBoxUvs(boomGeo, 0.65);
+    const boomMesh = new THREE.Mesh(boomGeo, surgicalTitaniumMat);
+    pivot.add(boomMesh);
 
-  // ── 11. Clinical Holographic Stage Base & Dynamic Status Alarm Halo ────────
-  const baseStageGroup = new THREE.Group();
-  baseStageGroup.position.y = -1.56;
+    const tipPos = boomCurve.getPoint(1);
+    const paddleProfile = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.26, 0.0),
+      new THREE.Vector2(0.28, 0.05),
+      new THREE.Vector2(0.22, 0.14),
+      new THREE.Vector2(0.11, 0.22),
+      new THREE.Vector2(0.0, 0.24),
+    ];
+    const paddleGeo = registry.track(new THREE.LatheGeometry(paddleProfile, 28));
+    paddleGeo.rotateZ(side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
+    normalizeWorldBoxUvs(paddleGeo, 0.7);
+    const paddleMesh = new THREE.Mesh(paddleGeo, paddleElectrodeMat);
+    paddleMesh.position.copy(tipPos);
+    pivot.add(paddleMesh);
 
-  const innerGridRing = new THREE.Mesh(
-    new THREE.RingGeometry(0.95, 0.975, 64),
-    new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.2,
-      side: THREE.DoubleSide,
-    })
-  );
-  innerGridRing.rotation.x = -Math.PI * 0.5;
-  baseStageGroup.add(innerGridRing);
+    const electrodeTip = new THREE.Object3D();
+    electrodeTip.position.copy(tipPos).add(new THREE.Vector3(-side * 0.04, 0, 0));
+    pivot.add(electrodeTip);
 
-  const midGridRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.42, 1.445, 64),
-    new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.14,
-      side: THREE.DoubleSide,
-    })
-  );
-  midGridRing.rotation.x = -Math.PI * 0.5;
-  baseStageGroup.add(midGridRing);
+    return { pivot, electrodeTip };
+  };
 
-  const statusHaloMat = new THREE.MeshBasicMaterial({
-    color: 0x10b981,
-    transparent: true,
-    opacity: 0.52,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-  });
-  const statusHaloRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.72, 1.84, 72),
-    statusHaloMat
-  );
-  statusHaloRing.rotation.x = -Math.PI * 0.5;
-  baseStageGroup.add(statusHaloRing);
-  rootGroup.add(baseStageGroup);
+  const sternumBoom = createArticulatedPaddleBoom(-1);
+  const apexBoom = createArticulatedPaddleBoom(1);
+  rootGroup.add(sternumBoom.pivot);
+  rootGroup.add(apexBoom.pivot);
 
-  // ── 12. 3D Interactive Clickable Anatomy Hotspot Pins ──────────────────────
-  const hotspotMeshes = new Map<AnatomyHotspotId, THREE.Mesh>();
-  const hotspotHitTargets: THREE.Mesh[] = [];
-  const pinGeo = new THREE.SphereGeometry(0.082, 16, 16);
-  const pinRingGeo = new THREE.TorusGeometry(0.14, 0.018, 10, 24);
+  // Twin Helical 200J Biphasic Plasma Discharge Ribbons (`DefibBiphasicArcGLSL` — always mounted & visible!)
+  const buildPlasmaRibbonGeo = (archY: number, archZ: number, radius: number) => {
+    const curve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-1.42, 0.58, 0.32),
+      new THREE.Vector3(-0.46, 0.26 + archY, 0.68 + archZ),
+      new THREE.Vector3(0.46, -0.14 - archY * 0.5, 0.66 - archZ * 0.5),
+      new THREE.Vector3(1.42, -0.36, 0.32),
+    ]);
+    return registry.track(new THREE.TubeGeometry(curve, 36, radius, 8, false));
+  };
 
-  for (const h of ANATOMY_HOTSPOTS) {
-    const pinMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.94,
-      depthTest: false,
-    });
-    const pin = new THREE.Mesh(pinGeo, pinMat);
-    pin.position.set(h.position[0], h.position[1], h.position[2]);
-    pin.userData = { hotspotId: h.id };
-    pin.renderOrder = 8;
+  const plasmaArcA = new THREE.Mesh(buildPlasmaRibbonGeo(0.09, 0.06, 0.048), defibArcMatA);
+  const plasmaArcB = new THREE.Mesh(buildPlasmaRibbonGeo(-0.08, -0.04, 0.030), defibArcMatB);
+  plasmaArcA.renderOrder = 10;
+  plasmaArcB.renderOrder = 11;
+  rootGroup.add(plasmaArcA);
+  rootGroup.add(plasmaArcB);
 
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xe0f2fe,
-      transparent: true,
-      opacity: 0.78,
-      depthTest: false,
-    });
-    const ring = new THREE.Mesh(pinRingGeo, ringMat);
-    pin.add(ring);
+  const heroAnchor = new THREE.Vector3(0.05, -0.08, 0.05);
+  const heroRadius = 1.25;
 
-    heartGroup.add(pin);
-    hotspotMeshes.set(h.id, pin);
-    hotspotHitTargets.push(pin);
-  }
+  const colSinusEmerald = new THREE.Color(0x10b981);
+  const colCodeCrimson = new THREE.Color(0xf43f5e);
+  const colWarnAmber = new THREE.Color(0xf59e0b);
+  const colBradySky = new THREE.Color(0x38bdf8);
 
-  // ── 13. Internal Dynamic Action-Potential & Defib Lightning Point Lights ───
-  const conductionFlashLight = new THREE.PointLight(0x22d3ee, 1.5, 5.5);
-  conductionFlashLight.position.set(0.05, -0.1, 0.45);
-  heartGroup.add(conductionFlashLight);
+  const hotspotPositions: Record<AnatomyHotspotId, THREE.Vector3> = {
+    left_ventricle: new THREE.Vector3(...ANATOMY_HOTSPOTS[0].position),
+    aortic_arch: new THREE.Vector3(...ANATOMY_HOTSPOTS[1].position),
+    sa_node: new THREE.Vector3(...ANATOMY_HOTSPOTS[2].position),
+    coronary_lad: new THREE.Vector3(...ANATOMY_HOTSPOTS[3].position),
+  };
 
-  const shockFlashLight = new THREE.PointLight(0x7dd3fc, 0, 14);
-  shockFlashLight.position.set(0, 0.1, 1.6);
-  rootGroup.add(shockFlashLight);
-
-  const colHealthyRuby = new THREE.Color(0xc81e42);
-  const colHypoxicViolet = new THREE.Color(0x4c366b);
-  const colXrayGlass = new THREE.Color(0x164e63);
-  const colMyoTarget = new THREE.Color();
-
-  const colHealthyEmissive = new THREE.Color(0x4a081b);
-  const colHypoxicEmissive = new THREE.Color(0x1e1338);
-  const colXrayEmissive = new THREE.Color(0x0c4a6e);
-  const colEmissiveTarget = new THREE.Color();
-
-  const colCoronaryOxy = new THREE.Color(0xf43f5e);
-  const colCoronaryHypox = new THREE.Color(0x6366f1);
-  const colCoronaryTarget = new THREE.Color();
-
-  const colHaloEmerald = new THREE.Color(0x10b981);
-  const colHaloCrimson = new THREE.Color(0xf43f5e);
-  const colHaloAmber = new THREE.Color(0xf59e0b);
-  const colHaloSky = new THREE.Color(0x38bdf8);
-
-  const startSternum = new THREE.Vector3();
-  const endApex = new THREE.Vector3();
-  const tempPos = new THREE.Vector3();
-
-  // ── 14. 60fps Phase-Locked Kinematic & Shader Update Function ─────────────
+  // ── 11. Zero-Allocation Frame Update (0 PointLights, 0 Geometry Rebuilds!) ──
   const updateFrame: CardiacSceneRig['updateFrame'] = ({
     cycle,
     rhythm,
+    heartRateBpm,
     defibState,
     chargeProgress,
     shockArcIntensity,
     perfusionNorm,
     xrayMode,
-    showHotspots,
     selectedHotspot,
-    roscActive,
+    lightingPreset,
     timeSec,
   }) => {
-    // A. Real Multi-Chamber Electromechanical Ventricular Squeeze, Twist & V-Fib Quiver
-    const pos = ventricleGeo.attributes.position as THREE.BufferAttribute;
-    const arr = pos.array as Float32Array;
     const systole = cycle.ventricularSystole;
     const quiver = cycle.fibrillationQuiver;
+
+    // A. Real-Time Biventricular Systolic Contraction, Apical Torsion & V-Fib Quiver
+    const pos = ventricleGeo.attributes.position as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
 
     for (let i = 0; i < vertexCount; i++) {
       const i3 = i * 3;
@@ -1253,10 +1186,9 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
       let ny = by + 0.068 * systole * apexW;
 
       if (quiver > 0.04) {
-        const wave1 =
-          Math.sin(bx * 8.4 + timeSec * 29.0) * Math.cos(by * 9.6 - timeSec * 22.0);
-        const wave2 = Math.sin(bz * 10.5 - timeSec * 34.0 + bx * 4.0);
-        const disp = quiver * 0.046 * (0.65 * wave1 + 0.35 * wave2);
+        const w1 = Math.sin(bx * 8.4 + timeSec * 28.0) * Math.cos(by * 9.4 - timeSec * 21.0);
+        const w2 = Math.sin(bz * 10.2 - timeSec * 33.0 + bx * 4.0);
+        const disp = quiver * 0.044 * (0.65 * w1 + 0.35 * w2);
         nx += bx * disp;
         ny += by * disp * 0.7;
         nz += bz * disp;
@@ -1268,331 +1200,130 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
     }
     pos.needsUpdate = true;
 
-    // B. Independent Atrial P-Wave Contraction
-    const atrialScale = 1 - 0.11 * cycle.atrialContraction;
-    rightAtriumGroup.scale.set(
-      atrialScale,
-      1 - 0.07 * cycle.atrialContraction,
-      atrialScale
-    );
-    leftAtriumGroup.scale.set(
-      atrialScale,
-      1 - 0.06 * cycle.atrialContraction,
-      atrialScale
-    );
+    // B. P-Wave Atrial Systole & Aortic Windkessel Pulse
+    const atrialScale = 1 - 0.105 * cycle.atrialContraction;
+    rightAtriumGroup.scale.set(atrialScale, 1 - 0.068 * cycle.atrialContraction, atrialScale);
+    leftAtriumGroup.scale.set(atrialScale, 1 - 0.062 * cycle.atrialContraction, atrialScale);
 
-    // C. Systolic Aortic Pulse Expansion
     const aortaPulse = 1 + 0.042 * systole;
     aortaGroup.scale.set(aortaPulse, 1 + 0.015 * systole, aortaPulse);
 
-    // D. Myocardium & Vessel Oxygenation Perfusion + X-Ray Translucency
-    const oxyT = Math.max(0, Math.min(1, perfusionNorm));
-    if (xrayMode) {
-      colMyoTarget.copy(colXrayGlass).lerp(colHealthyRuby, 0.22);
-      colEmissiveTarget.copy(colXrayEmissive);
-      myocardiumMat.opacity = 0.22;
-      myocardiumMat.depthWrite = false;
-      atriaMat.opacity = 0.2;
-      atriaMat.depthWrite = false;
-      aortaMat.opacity = 0.3;
-      aortaMat.depthWrite = false;
-      venousMat.opacity = 0.26;
-      venousMat.depthWrite = false;
-    } else {
-      colMyoTarget.copy(colHypoxicViolet).lerp(colHealthyRuby, oxyT);
-      colEmissiveTarget.copy(colHypoxicEmissive).lerp(colHealthyEmissive, oxyT);
-      myocardiumMat.opacity = 0.8;
-      myocardiumMat.depthWrite = true;
-      atriaMat.opacity = 0.82;
-      atriaMat.depthWrite = true;
-      aortaMat.opacity = 0.92;
-      aortaMat.depthWrite = true;
-      venousMat.opacity = 0.88;
-      venousMat.depthWrite = true;
-    }
-    myocardiumMat.color.copy(colMyoTarget);
-    myocardiumMat.emissive.copy(colEmissiveTarget);
-    myocardiumMat.emissiveIntensity =
-      (xrayMode ? 0.52 : 0.34 + 0.26 * cycle.coronaryFlush * oxyT) +
-      shockArcIntensity * 1.4;
-
-    // E. Coronary Arterial Tree Perfusion Luminance
-    colCoronaryTarget.copy(colCoronaryHypox).lerp(colCoronaryOxy, oxyT);
-    coronaryArteryMat.color.copy(colCoronaryTarget);
-    coronaryArteryMat.emissive.copy(colCoronaryTarget);
-    coronaryArteryMat.emissiveIntensity = xrayMode
-      ? 0.22
-      : 0.25 + 0.92 * oxyT * cycle.coronaryFlush;
-    coronaryArteryMat.opacity = xrayMode ? 0.28 : 0.96;
-    coronaryVeinMat.opacity = xrayMode ? 0.18 : 0.78;
-
-    // F. Electrical Conduction System (SA -> AV -> His -> Purkinje Glow & Travelling Orbs)
-    const xrayBoost = xrayMode ? 2.2 : 1.15;
-    saNodeMesh.scale.setScalar(0.88 + 0.52 * cycle.saNodeGlow);
-    saNodeHalo.scale.setScalar((0.92 + 0.85 * cycle.saNodeGlow) * (xrayMode ? 1.35 : 0.95));
-    (saNodeHalo.material as THREE.MeshBasicMaterial).opacity =
-      (0.28 + 0.65 * cycle.saNodeGlow) * (xrayMode ? 1.1 : 0.82);
-
-    avNodeMesh.scale.setScalar(0.88 + 0.48 * cycle.avNodeGlow);
-    avNodeHalo.scale.setScalar((0.92 + 0.8 * cycle.avNodeGlow) * (xrayMode ? 1.35 : 0.95));
-    (avNodeHalo.material as THREE.MeshBasicMaterial).opacity =
-      (0.25 + 0.65 * cycle.avNodeGlow) * (xrayMode ? 1.1 : 0.82);
-
-    conductionTractMat.emissiveIntensity =
-      (0.85 + 1.85 * Math.max(cycle.saNodeGlow, cycle.avNodeGlow)) * xrayBoost;
-    conductionTractMat.opacity = xrayMode ? 0.96 : 0.54 + 0.28 * cycle.saNodeGlow;
-
-    purkinjeMat.emissiveIntensity =
-      (0.85 + 2.35 * Math.max(cycle.hisBundleGlow, cycle.purkinjeGlow)) * xrayBoost;
-    purkinjeMat.opacity = xrayMode ? 0.98 : 0.46 + 0.4 * cycle.purkinjeGlow;
-
-    const pWave = cycle.purkinjeWaveProgress;
-    for (let i = 0; i < conductionOrbs.length; i++) {
-      const orb = conductionOrbs[i];
-      const span = orb.phaseEnd - orb.phaseStart;
-      const localU = (pWave - orb.phaseStart) / span;
-      if (localU >= 0 && localU <= 1) {
-        orb.curve.getPoint(localU, tempPos);
-        orb.mesh.position.copy(tempPos);
-        orb.mesh.visible = true;
-        const pulseScale =
-          (0.75 + 0.65 * Math.sin(localU * Math.PI)) * (xrayMode ? 1.45 : 1.05);
-        orb.mesh.scale.setScalar(pulseScale);
-      } else {
-        orb.mesh.visible = false;
-      }
-    }
-
-    conductionFlashLight.intensity =
-      (0.65 + 2.4 * Math.max(cycle.saNodeGlow, cycle.purkinjeGlow)) *
-      (xrayMode ? 1.7 : 0.95);
-
-    // G. Biphasic Defibrillator Paddles (Hidden in calm NSR; glide in solidly for Code Blue / Charge / Shock)
+    // C. Custom GLSL Shader Uniform Sync
     const isCodeBlue = rhythm === 'V_FIB' || rhythm === 'V_TACH';
-    const paddlesActive =
-      isCodeBlue ||
-      defibState === 'CHARGING' ||
+    const fibAmount = rhythm === 'V_FIB' ? 1.0 : rhythm === 'V_TACH' ? 0.55 : 0.0;
+    const daylightFactor = lightingPreset === 'daylight' ? 1.0 : 0.0;
+
+    const myoU = myocardiumShaderMat.uniforms;
+    myoU.uTime.value = timeSec;
+    myoU.uWaveProgress.value = cycle.purkinjeWaveProgress;
+    myoU.uWaveActive.value = rhythm === 'V_FIB' ? 0.15 : 1.0;
+    myoU.uPerfusionNorm.value = perfusionNorm;
+    myoU.uCutawayEnabled.value = xrayMode ? 1.0 : 0.0;
+    myoU.uFibrillation.value = fibAmount;
+    myoU.uShockIntensity.value = shockArcIntensity;
+    myoU.uDaylightFactor.value = daylightFactor;
+    if (selectedHotspot) {
+      (myoU.uHighlightPos.value as THREE.Vector3).copy(hotspotPositions[selectedHotspot]);
+      myoU.uHighlightStrength.value = 0.75 + 0.25 * Math.sin(timeSec * 5.2);
+    } else {
+      myoU.uHighlightStrength.value = 0.0;
+    }
+
+    // Keep both internal meshes mounted & visible so zero lazy shader compile occurs on cutaway toggle
+    endocardiumMesh.visible = true;
+    chordaeLines.visible = true;
+
+    const purkU = purkinjeShaderMat.uniforms;
+    purkU.uTime.value = timeSec;
+    purkU.uPurkinjeProgress.value = cycle.purkinjeWaveProgress;
+    purkU.uXrayBoost.value = xrayMode ? 1.85 : 0.88;
+    purkU.uFibrillation.value = fibAmount;
+    purkU.uShockIntensity.value = shockArcIntensity;
+
+    const corU = coronaryShaderMat.uniforms;
+    corU.uTime.value = timeSec;
+    corU.uCoronaryFlush.value = cycle.coronaryFlush;
+    corU.uPerfusionNorm.value = perfusionNorm;
+    corU.uHighlightLad.value = selectedHotspot === 'coronary_lad' ? 1.0 : 0.0;
+    corU.uCutawayDim.value = xrayMode ? 0.75 : 0.0;
+
+    // D. Articulated Defibrillator Gantry Booms & 200J Biphasic Plasma Arc
+    const engage =
       defibState === 'READY_200J' ||
       defibState === 'SHOCK_DELIVERED' ||
-      shockArcIntensity > 0.015;
+      shockArcIntensity > 0.02
+        ? 1.0
+        : defibState === 'CHARGING'
+          ? 0.45 + 0.55 * chargeProgress
+          : isCodeBlue
+            ? 0.42
+            : 0.0;
 
-    sternumPaddle.visible = paddlesActive;
-    apexPaddle.visible = paddlesActive;
+    // Retracted cleanly outward in calm NSR; pivot smoothly inward to contact myocardium on Charge/Shock
+    sternumBoom.pivot.rotation.z = 0.26 * (1 - engage);
+    apexBoom.pivot.rotation.z = -0.26 * (1 - engage);
 
-    if (paddlesActive) {
-      const engageFactor =
-        defibState === 'READY_200J' ||
-        defibState === 'SHOCK_DELIVERED' ||
-        shockArcIntensity > 0.015
-          ? 1.0
-          : defibState === 'CHARGING'
-            ? 0.4 + 0.6 * chargeProgress
-            : 0.25;
+    paddleElectrodeMat.emissiveIntensity =
+      shockArcIntensity > 0.02
+        ? 2.8 * shockArcIntensity
+        : defibState === 'READY_200J'
+          ? 1.2 + 0.6 * Math.sin(timeSec * 12.0)
+          : 0.28 + 0.55 * chargeProgress;
 
-      const targetX = 2.25 - 0.72 * engageFactor;
-      const targetY = 0.7 - 0.18 * engageFactor;
-      sternumPaddle.position.set(-targetX, targetY, 0.28);
-      apexPaddle.position.set(targetX, -targetY + 0.04, 0.28);
-
-      if (defibState === 'SHOCK_DELIVERED' || shockArcIntensity > 0.015) {
-        paddleLedMat.color.setHex(0xe0f2fe);
-        paddleLedMat.emissive.setHex(0x22d3ee);
-        paddleLedMat.emissiveIntensity = 3.5;
-        paddlePlateMat.emissive.setHex(0x38bdf8);
-        paddlePlateMat.emissiveIntensity = 2.6 * shockArcIntensity;
-      } else if (defibState === 'READY_200J') {
-        const readyPulse = 1.6 + 0.9 * Math.sin(timeSec * 14);
-        paddleLedMat.color.setHex(0xfbbf24);
-        paddleLedMat.emissive.setHex(0xf59e0b);
-        paddleLedMat.emissiveIntensity = readyPulse;
-        paddlePlateMat.emissive.setHex(0xf59e0b);
-        paddlePlateMat.emissiveIntensity = 0.85;
-      } else if (defibState === 'CHARGING') {
-        paddleLedMat.color.setHex(0xf59e0b);
-        paddleLedMat.emissive.setHex(0xd97706);
-        paddleLedMat.emissiveIntensity = 0.8 + 1.4 * chargeProgress;
-        paddlePlateMat.emissive.setHex(0xd97706);
-        paddlePlateMat.emissiveIntensity = 0.45 * chargeProgress;
-      } else {
-        paddleLedMat.color.setHex(0xf43f5e);
-        paddleLedMat.emissive.setHex(0xe11d48);
-        paddleLedMat.emissiveIntensity = 1.1;
-        paddlePlateMat.emissive.setHex(0x0284c7);
-        paddlePlateMat.emissiveIntensity = 0.2;
-      }
+    for (const arcMat of [defibArcMatA, defibArcMatB]) {
+      arcMat.uniforms.uTime.value = timeSec;
+      arcMat.uniforms.uArcIntensity.value = shockArcIntensity;
+      arcMat.uniforms.uChargeProgress.value =
+        defibState === 'READY_200J' ? 1.0 : chargeProgress;
     }
 
-    // Regenerate crackling 3D electric lightning bolts + luminous plasma beam across the myocardium
-    const showArc = shockArcIntensity > 0.015;
-    lightningGroup.visible = showArc;
-    shockFlashLight.intensity = showArc ? 16.0 * shockArcIntensity : 0;
+    // E. Grounded Surgical Telemetry Cradle Floor Ring (`TelemetryCradleRingGLSL`)
+    const ringU = cradleRingShaderMat.uniforms;
+    ringU.uTime.value = timeSec;
+    ringU.uHeartRateBpm.value = heartRateBpm > 0 ? heartRateBpm : 160;
+    ringU.uDaylightFactor.value = daylightFactor;
+    ringU.uRhythmCode.value =
+      rhythm === 'V_FIB'
+        ? 1
+        : rhythm === 'V_TACH'
+          ? 2
+          : rhythm === 'BRADYCARDIA'
+            ? 3
+            : rhythm === 'SEPTIC_SHOCK'
+              ? 4
+              : 0;
 
-    if (showArc) {
-      startSternum.copy(sternumPaddle.position).add(new THREE.Vector3(0.22, -0.06, 0.04));
-      endApex.copy(apexPaddle.position).add(new THREE.Vector3(-0.22, 0.06, 0.04));
-
-      const corePoints: THREE.Vector3[] = [];
-      for (let b = 0; b < lightningBolts.length; b++) {
-        const bolt = lightningBolts[b];
-        const arrB = bolt.positions;
-        for (let s = 0; s < BOLT_SEGMENTS; s++) {
-          const u = s / (BOLT_SEGMENTS - 1);
-          const env = Math.sin(u * Math.PI);
-          const jFreq = timeSec * 54 + s * 2.9 + bolt.phaseOffset;
-          const jx = Math.sin(jFreq) * 0.24 * env * bolt.jitterScale;
-          const jy = Math.cos(jFreq * 1.37 + b) * 0.92 * env * bolt.jitterScale;
-          const jz = Math.sin(jFreq * 1.91 + s) * 0.72 * env * bolt.jitterScale;
-
-          const px = startSternum.x + (endApex.x - startSternum.x) * u + jx;
-          const py = startSternum.y + (endApex.y - startSternum.y) * u + jy;
-          const pz = startSternum.z + (endApex.z - startSternum.z) * u + jz;
-
-          arrB[s * 3] = px;
-          arrB[s * 3 + 1] = py;
-          arrB[s * 3 + 2] = pz;
-
-          if (b === 0 && s % 2 === 0) {
-            corePoints.push(new THREE.Vector3(px, py, pz));
-          }
-        }
-        (bolt.line.geometry.attributes.position as THREE.BufferAttribute).needsUpdate =
-          true;
-        bolt.coreMat.opacity = Math.min(1, shockArcIntensity * 1.45);
-      }
-
-      if (corePoints.length >= 4) {
-        const arcCurve = new THREE.CatmullRomCurve3(corePoints);
-        const oldGeo = lightningCoreTube.geometry;
-        lightningCoreTube.geometry = new THREE.TubeGeometry(
-          arcCurve,
-          24,
-          0.042 * (0.45 + 0.55 * shockArcIntensity),
-          8,
-          false
-        );
-        oldGeo.dispose();
-        lightningCoreTubeMat.opacity = Math.min(1, shockArcIntensity * 1.35);
-
-        const oldOuterGeo = lightningOuterTube.geometry;
-        lightningOuterTube.geometry = new THREE.TubeGeometry(
-          arcCurve,
-          24,
-          0.105 * (0.45 + 0.55 * shockArcIntensity),
-          8,
-          false
-        );
-        oldOuterGeo.dispose();
-        lightningOuterTubeMat.opacity = Math.min(0.62, shockArcIntensity * 0.78);
-      }
-
-      sternumFlare.position.copy(startSternum);
-      apexFlare.position.copy(endApex);
-      const flareScale = 0.75 + 0.9 * shockArcIntensity;
-      sternumFlare.scale.setScalar(flareScale);
-      apexFlare.scale.setScalar(flareScale);
-      flareMat.opacity = Math.min(0.9, shockArcIntensity * 1.15);
-
-      const waveExpand = 1 - shockArcIntensity;
-      shockwaveRing.visible = true;
-      shockwaveRing.scale.setScalar(0.55 + waveExpand * 2.45);
-      shockwaveMat.opacity = shockArcIntensity * 0.78;
-    } else {
-      shockwaveRing.visible = false;
-    }
-
-    // H. Status Halo Ring beneath heart
-    if (isCodeBlue) {
-      statusHaloMat.color.copy(colHaloCrimson);
-      statusHaloMat.opacity = 0.46 + 0.45 * Math.abs(Math.sin(timeSec * 7.5));
-      statusHaloRing.scale.setScalar(1 + 0.05 * Math.sin(timeSec * 7.5));
-    } else if (defibState === 'CHARGING' || defibState === 'READY_200J') {
-      statusHaloMat.color.copy(colHaloAmber);
-      statusHaloMat.opacity = 0.48 + 0.35 * Math.abs(Math.sin(timeSec * 9.0));
-      statusHaloRing.scale.setScalar(1.02);
-    } else if (rhythm === 'SEPTIC_SHOCK') {
-      statusHaloMat.color.copy(colHaloAmber);
-      statusHaloMat.opacity = 0.46 + 0.22 * Math.sin(timeSec * 4.5);
-      statusHaloRing.scale.setScalar(1);
+    const statusCol = ringU.uStatusColor.value as THREE.Color;
+    if (shockArcIntensity > 0.1) {
+      statusCol.copy(colBradySky);
+    } else if (isCodeBlue) {
+      statusCol.copy(colCodeCrimson);
+    } else if (
+      rhythm === 'SEPTIC_SHOCK' ||
+      defibState === 'CHARGING' ||
+      defibState === 'READY_200J'
+    ) {
+      statusCol.copy(colWarnAmber);
     } else if (rhythm === 'BRADYCARDIA') {
-      statusHaloMat.color.copy(colHaloSky);
-      statusHaloMat.opacity = 0.44 + 0.16 * Math.sin(timeSec * 2.2);
-      statusHaloRing.scale.setScalar(1);
+      statusCol.copy(colBradySky);
     } else {
-      statusHaloMat.color.copy(colHaloEmerald);
-      statusHaloMat.opacity = roscActive
-        ? 0.58 + 0.28 * Math.sin(timeSec * 4.0)
-        : 0.4 + 0.18 * systole;
-      statusHaloRing.scale.setScalar(1 + 0.025 * systole);
+      statusCol.copy(colSinusEmerald);
     }
 
-    // I. Interactive 3D Anatomy Hotspots
-    hotspotMeshes.forEach((pin, id) => {
-      pin.visible = showHotspots;
-      if (!showHotspots) return;
-      const isSelected = selectedHotspot === id;
-      const pulse = 1 + (isSelected ? 0.26 : 0.12) * Math.sin(timeSec * 5.0);
-      pin.scale.setScalar(isSelected ? 1.36 * pulse : 0.92 * pulse);
-      (pin.material as THREE.MeshBasicMaterial).color.setHex(
-        isSelected ? 0xfbbf24 : 0x38bdf8
-      );
-    });
+    // Adapt surgical floor deck tint cleanly between Diagnostic Dark & Daylight OR
+    theaterDeckMat.color.setHex(lightingPreset === 'daylight' ? 0xdbe5f0 : 0x152033);
   };
 
   const dispose = () => {
-    rootGroup.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
-        obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
-        }
-      }
-    });
+    registry.disposeAll();
   };
 
   return {
     rootGroup,
     heartGroup,
-    ventricleMesh,
-    ventricleGeo,
-    ventricleBasePositions,
-    ventricleApexWeights,
-    ventricleSqueezeWeights,
-    rightAtriumGroup,
-    leftAtriumGroup,
-    aortaGroup,
-    pulmonaryGroup,
-    venaCavaGroup,
-    myocardiumMat,
-    atriaMat,
-    aortaMat,
-    venousMat,
-    coronaryArteryMat,
-    coronaryVeinMat,
-    saNodeMesh,
-    saNodeHalo,
-    avNodeMesh,
-    avNodeHalo,
-    conductionTractMat,
-    purkinjeMat,
-    conductionOrbs,
-    sternumPaddle,
-    apexPaddle,
-    paddleLedMat,
-    paddlePlateMat,
-    lightningGroup,
-    lightningBolts,
-    lightningCoreTube,
-    lightningCoreTubeMat,
-    shockwaveRing,
-    shockwaveMat,
-    statusHaloRing,
-    statusHaloMat,
-    hotspotMeshes,
-    hotspotHitTargets,
-    conductionFlashLight,
-    shockFlashLight,
+    heroAnchor,
+    heroRadius,
+    raycastTargets,
     updateFrame,
     dispose,
   };

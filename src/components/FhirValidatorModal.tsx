@@ -116,7 +116,7 @@ export function FhirValidatorModal({
       aria-modal="true"
       aria-label={copy.fhirValidatorTitle}
       data-testid="fhir-validator-modal"
-      className="no-print fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4"
+      className="no-print fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-2 sm:p-4"
     >
       <div
         className={`w-full max-w-5xl max-h-[92vh] rounded-xl border shadow-2xl flex flex-col overflow-hidden ${surface}`}

@@ -8,11 +8,13 @@
     --ease-studio: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  html,
+  /* Rule 12: overflow-x: clip on html ONLY — never dual overflow-x: hidden or overscroll-behavior: contain on html/body */
+  html {
+    overflow-x: clip;
+  }
+
   body {
     font-family: var(--font-sans);
-    overflow-x: hidden;
-    overscroll-behavior: contain;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -30,12 +32,7 @@
   }
 }
 
-.studio-cv-auto {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 420px;
-}
-
-/* Subtle clinical scrollbars */
+/* Subtle clinical scrollbars for bounded inner drawers/modals only */
 .clinical-scroll {
   overscroll-behavior: contain;
 }
@@ -58,7 +55,6 @@
   background: rgba(100, 116, 139, 0.7);
 }
 
-/* Respect OS-level reduced motion preferences while keeping clinical controls crisp */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

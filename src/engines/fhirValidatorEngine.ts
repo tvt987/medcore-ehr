@@ -924,3 +924,46 @@ export function buildInvalidDemoFhirBundle(patient: PatientRecord): Record<strin
 
   return broken;
 }
+
+export interface FhirOperationOutcomeIssue {
+  severity: 'error' | 'warning' | 'information';
+  code: string;
+  diagnostics: string;
+  expression?: string[];
+}
+
+export interface FhirOperationOutcome {
+  resourceType: 'OperationOutcome';
+  issue: FhirOperationOutcomeIssue[];
+}
+
+/**
+ * Converts a strict HL7 FHIR R4 validation report into a canonical FHIR R4 OperationOutcome resource.
+ */
+export function toFhirOperationOutcome(
+  report: FhirStrictValidationReport
+): FhirOperationOutcome {
+  if (report.issues.length === 0) {
+    return {
+      resourceType: 'OperationOutcome',
+      issue: [
+        {
+          severity: 'information',
+          code: 'informational',
+          diagnostics: `HL7 FHIR R4 Bundle validated cleanly across ${report.checkedResourceCount} resources.`,
+        },
+      ],
+    };
+  }
+
+  return {
+    resourceType: 'OperationOutcome',
+    issue: report.issues.map((item) => ({
+      severity: item.severity,
+      code: item.code === 'json-syntax' || item.code === 'structure-root' ? 'structure' : 'invariant',
+      diagnostics: `${item.fhirPath}: ${item.message}`,
+      expression: [item.fhirPath],
+    })),
+  };
+}
+

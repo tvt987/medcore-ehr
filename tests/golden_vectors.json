@@ -1,0 +1,478 @@
+{
+  "schema_version": "1.0.0",
+  "project": "medcore-ehr",
+  "news2_vectors": [
+    {
+      "id": "news2-low-zero",
+      "vitals": {
+        "respiration_rate": 16,
+        "spo2": 98,
+        "spo2_scale": 1,
+        "supplemental_o2": false,
+        "systolic_bp": 120,
+        "diastolic_bp": 78,
+        "heart_rate": 72,
+        "etco2_mmhg": 38,
+        "consciousness": "A",
+        "temperature_c": 37.0
+      },
+      "expected": {
+        "total_score": 0,
+        "risk_level": "low",
+        "has_single_red_score": false,
+        "mean_arterial_pressure": 92,
+        "breakdown": {
+          "respiration_rate": 0,
+          "spo2": 0,
+          "supplemental_o2": 0,
+          "systolic_bp": 0,
+          "heart_rate": 0,
+          "consciousness": 0,
+          "temperature_c": 0
+        }
+      }
+    },
+    {
+      "id": "news2-low-four-no-red",
+      "vitals": {
+        "respiration_rate": 22,
+        "spo2": 95,
+        "spo2_scale": 1,
+        "supplemental_o2": false,
+        "systolic_bp": 110,
+        "diastolic_bp": 70,
+        "heart_rate": 82,
+        "etco2_mmhg": 37,
+        "consciousness": "A",
+        "temperature_c": 37.2
+      },
+      "expected": {
+        "total_score": 4,
+        "risk_level": "low",
+        "has_single_red_score": false,
+        "mean_arterial_pressure": 83,
+        "breakdown": {
+          "respiration_rate": 2,
+          "spo2": 1,
+          "supplemental_o2": 0,
+          "systolic_bp": 1,
+          "heart_rate": 0,
+          "consciousness": 0,
+          "temperature_c": 0
+        }
+      }
+    },
+    {
+      "id": "news2-low-medium-single-param-3",
+      "vitals": {
+        "respiration_rate": 16,
+        "spo2": 91,
+        "spo2_scale": 1,
+        "supplemental_o2": false,
+        "systolic_bp": 122,
+        "diastolic_bp": 76,
+        "heart_rate": 80,
+        "etco2_mmhg": 36,
+        "consciousness": "A",
+        "temperature_c": 37.0
+      },
+      "expected": {
+        "total_score": 3,
+        "risk_level": "low_medium",
+        "has_single_red_score": true,
+        "mean_arterial_pressure": 91,
+        "breakdown": {
+          "respiration_rate": 0,
+          "spo2": 3,
+          "supplemental_o2": 0,
+          "systolic_bp": 0,
+          "heart_rate": 0,
+          "consciousness": 0,
+          "temperature_c": 0
+        }
+      }
+    },
+    {
+      "id": "news2-medium-scale2-hyperoxia-5",
+      "vitals": {
+        "respiration_rate": 16,
+        "spo2": 98,
+        "spo2_scale": 2,
+        "supplemental_o2": true,
+        "systolic_bp": 120,
+        "diastolic_bp": 78,
+        "heart_rate": 72,
+        "etco2_mmhg": 46,
+        "consciousness": "A",
+        "temperature_c": 37.0
+      },
+      "expected": {
+        "total_score": 5,
+        "risk_level": "medium",
+        "has_single_red_score": true,
+        "mean_arterial_pressure": 92,
+        "breakdown": {
+          "respiration_rate": 0,
+          "spo2": 3,
+          "supplemental_o2": 2,
+          "systolic_bp": 0,
+          "heart_rate": 0,
+          "consciousness": 0,
+          "temperature_c": 0
+        }
+      }
+    },
+    {
+      "id": "news2-medium-copd-scale2-6",
+      "vitals": {
+        "respiration_rate": 22,
+        "spo2": 91,
+        "spo2_scale": 2,
+        "supplemental_o2": true,
+        "systolic_bp": 138,
+        "diastolic_bp": 82,
+        "heart_rate": 108,
+        "etco2_mmhg": 51,
+        "consciousness": "A",
+        "temperature_c": 38.4
+      },
+      "expected": {
+        "total_score": 6,
+        "risk_level": "medium",
+        "has_single_red_score": false,
+        "mean_arterial_pressure": 101,
+        "breakdown": {
+          "respiration_rate": 2,
+          "spo2": 0,
+          "supplemental_o2": 2,
+          "systolic_bp": 0,
+          "heart_rate": 1,
+          "consciousness": 0,
+          "temperature_c": 1
+        }
+      }
+    },
+    {
+      "id": "news2-high-cardiogenic-16",
+      "vitals": {
+        "respiration_rate": 26,
+        "spo2": 90,
+        "spo2_scale": 1,
+        "supplemental_o2": true,
+        "systolic_bp": 88,
+        "diastolic_bp": 54,
+        "heart_rate": 128,
+        "etco2_mmhg": 42,
+        "consciousness": "C",
+        "temperature_c": 36.4
+      },
+      "expected": {
+        "total_score": 16,
+        "risk_level": "high",
+        "has_single_red_score": true,
+        "mean_arterial_pressure": 65,
+        "breakdown": {
+          "respiration_rate": 3,
+          "spo2": 3,
+          "supplemental_o2": 2,
+          "systolic_bp": 3,
+          "heart_rate": 2,
+          "consciousness": 3,
+          "temperature_c": 0
+        }
+      }
+    },
+    {
+      "id": "news2-high-theoretical-max-20",
+      "vitals": {
+        "respiration_rate": 30,
+        "spo2": 84,
+        "spo2_scale": 1,
+        "supplemental_o2": true,
+        "systolic_bp": 80,
+        "diastolic_bp": 48,
+        "heart_rate": 145,
+        "etco2_mmhg": 24,
+        "consciousness": "U",
+        "temperature_c": 34.5
+      },
+      "expected": {
+        "total_score": 20,
+        "risk_level": "high",
+        "has_single_red_score": true,
+        "mean_arterial_pressure": 59,
+        "breakdown": {
+          "respiration_rate": 3,
+          "spo2": 3,
+          "supplemental_o2": 2,
+          "systolic_bp": 3,
+          "heart_rate": 3,
+          "consciousness": 3,
+          "temperature_c": 3
+        }
+      }
+    }
+  ],
+  "cockcroft_gault_vectors": [
+    {
+      "id": "cg-female-ckd4-metformin-blocked",
+      "input": {
+        "age_years": 68,
+        "sex": "female",
+        "weight_kg": 64.0,
+        "serum_creatinine_mg_dl": 1.9
+      },
+      "expected": {
+        "creatinine_clearance_ml_min": 28.6,
+        "is_renally_impaired": true,
+        "is_severe_impairment": true,
+        "metformin_blocked": true,
+        "renal_alert_severity": "contraindicated",
+        "safe_substitute_id": "linagliptin"
+      }
+    },
+    {
+      "id": "cg-male-ckd4-metformin-blocked",
+      "input": {
+        "age_years": 75,
+        "sex": "male",
+        "weight_kg": 70.0,
+        "serum_creatinine_mg_dl": 2.4
+      },
+      "expected": {
+        "creatinine_clearance_ml_min": 26.3,
+        "is_renally_impaired": true,
+        "is_severe_impairment": true,
+        "metformin_blocked": true,
+        "renal_alert_severity": "contraindicated",
+        "safe_substitute_id": "linagliptin"
+      }
+    },
+    {
+      "id": "cg-male-ckd3b-dose-adjust",
+      "input": {
+        "age_years": 74,
+        "sex": "male",
+        "weight_kg": 78.0,
+        "serum_creatinine_mg_dl": 1.9
+      },
+      "expected": {
+        "creatinine_clearance_ml_min": 37.6,
+        "is_renally_impaired": true,
+        "is_severe_impairment": false,
+        "metformin_blocked": false,
+        "renal_alert_severity": "dose_adjust",
+        "safe_substitute_id": "linagliptin"
+      }
+    },
+    {
+      "id": "cg-male-normal-stage1",
+      "input": {
+        "age_years": 41,
+        "sex": "male",
+        "weight_kg": 84.0,
+        "serum_creatinine_mg_dl": 0.85
+      },
+      "expected": {
+        "creatinine_clearance_ml_min": 135.9,
+        "is_renally_impaired": false,
+        "is_severe_impairment": false,
+        "metformin_blocked": false,
+        "renal_alert_severity": null,
+        "safe_substitute_id": null
+      }
+    }
+  ],
+  "cpoe_safety_vectors": [
+    {
+      "id": "cpoe-ddi-warfarin-aspirin",
+      "patient_context": {
+        "age_years": 74,
+        "sex": "male",
+        "weight_kg": 78.0,
+        "serum_creatinine_mg_dl": 1.4,
+        "allergies": [],
+        "medications": [
+          {
+            "order_id": "ord-warf-1",
+            "drug_id": "warfarin",
+            "generic_name": "Warfarin",
+            "rxnorm_code": "11289",
+            "dose_mg": 5.0,
+            "doses_per_day": 1,
+            "route": "PO",
+            "frequency_label": "Once daily"
+          }
+        ]
+      },
+      "candidate_drug_id": "aspirin",
+      "expected": {
+        "has_blocking_alert": true,
+        "highest_severity": "major",
+        "ddi_rule_id": "ddi-warfarin-aspirin",
+        "allergy_match_type": null,
+        "safe_substitute_id": "acetaminophen"
+      }
+    },
+    {
+      "id": "cpoe-ddi-sildenafil-nitroglycerin",
+      "patient_context": {
+        "age_years": 64,
+        "sex": "male",
+        "weight_kg": 76.0,
+        "serum_creatinine_mg_dl": 1.1,
+        "allergies": [],
+        "medications": [
+          {
+            "order_id": "ord-ntg-1",
+            "drug_id": "nitroglycerin",
+            "generic_name": "Nitroglycerin",
+            "rxnorm_code": "4917",
+            "dose_mg": 0.4,
+            "doses_per_day": 3,
+            "route": "SL",
+            "frequency_label": "q5min PRN"
+          }
+        ]
+      },
+      "candidate_drug_id": "sildenafil",
+      "expected": {
+        "has_blocking_alert": true,
+        "highest_severity": "major",
+        "ddi_rule_id": "ddi-sildenafil-nitroglycerin",
+        "allergy_match_type": null,
+        "safe_substitute_id": "ranolazine"
+      }
+    },
+    {
+      "id": "cpoe-ddi-clarithromycin-simvastatin",
+      "patient_context": {
+        "age_years": 62,
+        "sex": "male",
+        "weight_kg": 75.0,
+        "serum_creatinine_mg_dl": 1.0,
+        "allergies": [],
+        "medications": [
+          {
+            "order_id": "ord-simva-1",
+            "drug_id": "simvastatin",
+            "generic_name": "Simvastatin",
+            "rxnorm_code": "36567",
+            "dose_mg": 40.0,
+            "doses_per_day": 1,
+            "route": "PO",
+            "frequency_label": "Once daily"
+          }
+        ]
+      },
+      "candidate_drug_id": "clarithromycin",
+      "expected": {
+        "has_blocking_alert": true,
+        "highest_severity": "major",
+        "ddi_rule_id": "ddi-clarithromycin-simvastatin",
+        "allergy_match_type": null,
+        "safe_substitute_id": "azithromycin"
+      }
+    },
+    {
+      "id": "cpoe-allergy-penicillin-amoxicillin",
+      "patient_context": {
+        "age_years": 58,
+        "sex": "female",
+        "weight_kg": 66.0,
+        "serum_creatinine_mg_dl": 1.0,
+        "allergies": [
+          {
+            "id": "alg-pen-1",
+            "substance": "Penicillin",
+            "allergen_class": "penicillin",
+            "reaction": "Anaphylaxis & laryngeal edema",
+            "severity": "severe_anaphylaxis",
+            "snomed_code": "764146007"
+          }
+        ],
+        "medications": []
+      },
+      "candidate_drug_id": "amoxicillin",
+      "expected": {
+        "has_blocking_alert": true,
+        "highest_severity": "critical",
+        "ddi_rule_id": null,
+        "allergy_match_type": "direct_class",
+        "safe_substitute_id": "azithromycin"
+      }
+    },
+    {
+      "id": "cpoe-allergy-nsaid-cross-aspirin",
+      "patient_context": {
+        "age_years": 52,
+        "sex": "female",
+        "weight_kg": 62.0,
+        "serum_creatinine_mg_dl": 0.9,
+        "allergies": [
+          {
+            "id": "alg-nsaid-1",
+            "substance": "NSAIDs (Ibuprofen)",
+            "allergen_class": "nsaid",
+            "reaction": "Severe bronchospasm",
+            "severity": "severe_anaphylaxis",
+            "snomed_code": "293618001"
+          }
+        ],
+        "medications": []
+      },
+      "candidate_drug_id": "aspirin",
+      "expected": {
+        "has_blocking_alert": true,
+        "highest_severity": "critical",
+        "ddi_rule_id": null,
+        "allergy_match_type": "cross_reactivity",
+        "safe_substitute_id": "acetaminophen"
+      }
+    }
+  ],
+  "fhir_r4_invariants": {
+    "patient_id": "pat-elena-vance",
+    "bundle_resource_type": "Bundle",
+    "bundle_type": "collection",
+    "bundle_profile": "http://hl7.org/fhir/StructureDefinition/Bundle",
+    "required_loinc_and_snomed_codes": [
+      "8867-4",
+      "59408-5",
+      "85354-9",
+      "8480-6",
+      "8462-4",
+      "9279-1",
+      "19889-5",
+      "8310-5",
+      "2160-0",
+      "35591-7",
+      "1104051000000101"
+    ],
+    "invalid_bundle_payload": {
+      "resourceType": "BrokenClinicalBundle",
+      "id": "",
+      "type": "invalid_type",
+      "entry": []
+    },
+    "expected_operation_outcome": {
+      "resourceType": "OperationOutcome",
+      "min_error_issues": 1
+    }
+  },
+  "zero_phi_audit_invariants": {
+    "expected_phi_logged": false,
+    "sample_phi_input": {
+      "full_name": "Elena Vance",
+      "birth_date": "1958-04-19",
+      "mrn": "MC-88421",
+      "ssn": "123-45-6789"
+    },
+    "forbidden_plaintext_tokens": [
+      "Elena Vance",
+      "1958-04-19",
+      "MC-88421",
+      "123-45-6789"
+    ]
+  }
+}

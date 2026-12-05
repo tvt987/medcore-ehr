@@ -230,7 +230,7 @@ export function ERxPrintModal({
         aria-modal="true"
         data-testid="erx-print-modal"
         aria-label={copy.rxPreviewTitle}
-        className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+        className="no-print fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
       >
         <div className="bg-slate-100 rounded-xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-300">
           <div className="px-4 py-3 bg-white border-b border-slate-200 flex items-center justify-between gap-3">
