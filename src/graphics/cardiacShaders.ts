@@ -96,27 +96,34 @@ export const CARDIAC_CONDUCTION_XRAY_FRAG = /* glsl */ `
     // Wet epicardial specular lobe
     vec3 H = normalize(V + keyDir);
     float shininess = mix(48.0, 108.0, 1.0 - roughSample);
-    float spec = pow(max(dot(N, H), 0.0), shininess) * 0.58;
-    float fresnel = pow(1.0 - NdotV, 3.8);
+    float spec = pow(max(dot(N, H), 0.0), shininess) * 0.54;
+    float fresnel = pow(1.0 - NdotV, 4.6) * smoothstep(-1.26, -0.45, vLocalPos.y);
 
     vec3 ambientTint = mix(vec3(0.11, 0.12, 0.17), vec3(0.34, 0.36, 0.40), uDaylightFactor);
     vec3 color = baseTissue * (ambientTint + vec3(1.04, 0.96, 0.94) * wrapDiff * 0.94);
-    color += vec3(0.88, 0.14, 0.24) * backTranslucency * (0.4 + 0.6 * uPerfusionNorm);
-    color += mix(vec3(0.16, 0.68, 0.94), vec3(0.75, 0.86, 0.96), uDaylightFactor * 0.5) * fresnel * 0.26;
-    color += vec3(1.0, 0.96, 0.95) * spec;
+    color += vec3(0.84, 0.12, 0.22) * backTranslucency * (0.4 + 0.6 * uPerfusionNorm);
+    // Warm arterial ruby rim sheen (zero white-chalk apex washout)
+    color += mix(vec3(0.72, 0.12, 0.24), vec3(0.86, 0.38, 0.48), uDaylightFactor * 0.4) * fresnel * 0.28;
+    color += vec3(1.0, 0.95, 0.94) * spec;
 
-    // Cyan SA -> AV -> Bundle of His -> Purkinje depolarization wavefront
-    float waveBand = exp(-pow((vConductionDist - uWaveProgress) / 0.09, 2.0)) * uWaveActive;
-    // Focused re-entrant wavelets during V-Fib / rapid V-Tach
-    float fibSpiral = 0.0;
+    // Cyan SA -> AV -> Bundle of His -> Purkinje depolarization wavefront & branching filaments (ZERO polka-dot grid)
+    float waveBand = exp(-pow((vConductionDist - uWaveProgress) / 0.065, 2.0)) * uWaveActive;
+    float fibFilament = 0.0;
     if (uFibrillation > 0.02) {
-      float s1 = sin(vLocalPos.x * 10.5 + vLocalPos.y * 8.5 - uTime * 19.0);
-      float s2 = cos(vLocalPos.z * 11.0 - vLocalPos.y * 9.0 + uTime * 23.0);
-      fibSpiral = smoothstep(0.62, 0.98, s1 * s2) * uFibrillation;
+      float theta = atan(vLocalPos.z, vLocalPos.x + 0.0001);
+      float branchCoord = theta * 3.0 + vLocalPos.y * 2.8 + 0.32 * sin(vLocalPos.y * 6.5);
+      float branchLine = pow(max(0.0, cos(branchCoord)), 28.0);
+      float sweepFront = exp(-pow((fract(vConductionDist * 1.8 - uTime * 1.55) - 0.5) / 0.13, 2.0));
+      fibFilament = branchLine * sweepFront * uFibrillation;
     }
 
-    vec3 cyanWaveCol = vec3(0.14, 0.86, 1.0);
-    color += cyanWaveCol * (waveBand * (uCutawayEnabled > 0.5 ? 1.15 : 0.62) + fibSpiral * 0.52);
+    // Chromatic mix toward luminous electric cyan instead of additive white washout
+    float cyanMix = clamp(
+      waveBand * (uCutawayEnabled > 0.5 ? 0.82 : 0.38) + fibFilament * 0.62,
+      0.0,
+      0.76
+    );
+    color = mix(color, vec3(0.04, 0.78, 0.98), cyanMix);
 
     // Surgical cross-section poche bevel rim during X-Ray Cutaway
     if (cutRim > 0.001) {

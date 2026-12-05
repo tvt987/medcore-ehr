@@ -66,10 +66,10 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { theta: number; phi: number; targetY: number; radiusScale: number }
 > = {
-  anterior: { theta: 0.14, phi: 1.45, targetY: 0.22, radiusScale: 1.0 },
-  cutaway: { theta: 0.42, phi: 1.30, targetY: 0.20, radiusScale: 0.85 },
+  anterior: { theta: 0.14, phi: 1.46, targetY: 0.34, radiusScale: 1.0 },
+  cutaway: { theta: 0.42, phi: 1.32, targetY: 0.30, radiusScale: 0.88 },
   aortic: { theta: -0.32, phi: 1.18, targetY: 0.56, radiusScale: 0.9 },
-  lateral: { theta: 1.05, phi: 1.45, targetY: 0.16, radiusScale: 0.94 },
+  lateral: { theta: 1.05, phi: 1.45, targetY: 0.24, radiusScale: 0.94 },
 };
 
 const HOTSPOT_CAMERA_ANGLES: Record<
@@ -131,6 +131,40 @@ const HOTSPOT_SHORT_PILLS: Array<{
   { id: 'sa_node', en: 'SA-AV Node', vi: 'Nút Xoang-NT' },
   { id: 'coronary_lad', en: 'LAD Artery', vi: 'ĐM Vành LAD' },
 ];
+
+const RHYTHM_SHORT_VI: Record<CardiacRhythmId, string> = {
+  NSR: 'Nhịp xoang 72',
+  V_FIB: 'Rung thất',
+  V_TACH: 'Nhanh thất 188',
+  BRADYCARDIA: 'Nhịp chậm 36',
+  SEPTIC_SHOCK: 'Sốc nhiễm khuẩn',
+};
+
+function translateAuditTitleVi(title: string): string {
+  if (title.includes('Pulseless Ventricular Tachycardia')) {
+    return 'BÁO ĐỘNG ĐỎ: Nhanh thất vô mạch (188 chu kỳ/phút)';
+  }
+  if (title.includes('Ventricular Fibrillation')) {
+    return 'BÁO ĐỘNG ĐỎ: Rung thất ngưng tuần hoàn';
+  }
+  if (title.startsWith('ROSC ACHIEVED')) {
+    return 'PHỤC HỒI TUẦN HOÀN TỰ NHIÊN (ROSC) — Khôi phục nhịp xoang';
+  }
+  if (title.startsWith('Defibrillator Charging')) {
+    return 'Đang nạp tụ máy sốc điện hai pha -> 200J';
+  }
+  if (title.startsWith('Rhythm Changed:')) {
+    return title
+      .replace('Rhythm Changed:', 'Chuyển nhịp:')
+      .replace('Normal Sinus Rhythm', 'Nhịp xoang bình thường')
+      .replace('Severe Bradycardia', 'Nhịp chậm nặng')
+      .replace('Septic Shock Tachycardia', 'Nhịp nhanh do sốc nhiễm khuẩn');
+  }
+  if (title.startsWith('IV Bolus:')) {
+    return title.replace('IV Bolus:', 'Tiêm tĩnh mạch:');
+  }
+  return title;
+}
 
 function formatSimTimestamp(sec: number): string {
   const total = Math.max(0, Math.floor(sec));
@@ -392,9 +426,9 @@ export function CardiacTwin3D({
 
     const o = orbitRef.current;
     o.targetTheta = 0.08;
-    o.targetPhi = 1.44;
-    o.desiredTargetY = 0.20;
-    o.desiredRadiusScale = 0.94;
+    o.targetPhi = 1.45;
+    o.desiredTargetY = 0.30;
+    o.desiredRadiusScale = 0.95;
     o.userInteracted = true;
 
     foleyRef.current?.triggerDefibDischarge();
@@ -788,7 +822,7 @@ export function CardiacTwin3D({
       o.targetY += (o.desiredTargetY - o.targetY) * damp;
       o.radiusScale += (o.desiredRadiusScale - o.radiusScale) * damp;
 
-      const baseRadius = lastW < 520 ? 5.32 : 4.96;
+      const baseRadius = lastW < 520 ? 6.18 : 5.72;
       const r = baseRadius * o.radiusScale;
       cameraTarget.set(0, o.targetY, 0.04);
       camera.position.set(
@@ -845,9 +879,13 @@ export function CardiacTwin3D({
         `${h.systolicBp}/${h.diastolicBp} (${h.mapMmHg})`,
       );
       setDomTextIfChanged(spo2DomRef.current, `${h.spo2Percent}%`);
-      setDomTextIfChanged(coDomRef.current, `${h.cardiacOutputLMin.toFixed(1)} L/m`);
+      const isViNow = localeRef.current === 'vi';
+      setDomTextIfChanged(
+        coDomRef.current,
+        `${h.cardiacOutputLMin.toFixed(1)} ${isViNow ? 'L/ph' : 'L/m'}`,
+      );
       setDomTextIfChanged(news2DomRef.current, `NEWS2 ${h.news2Score}`);
-      const phaseMap = localeRef.current === 'vi' ? PHASE_LABELS_VI : PHASE_LABELS_EN;
+      const phaseMap = isViNow ? PHASE_LABELS_VI : PHASE_LABELS_EN;
       setDomTextIfChanged(phaseDomRef.current, phaseMap[cycle.phaseName]);
       setDomTextIfChanged(clockDomRef.current, `T+${formatSimTimestamp(sim.simTimeSec)}`);
 
@@ -915,6 +953,17 @@ export function CardiacTwin3D({
       }
 
       if (needFastFrame) {
+        if (!window.__TVT_STAGE_METRICS__) {
+          // Headless CPU-contention safety net: guarantee boot frames execute within <=40ms even if rAF is throttled
+          paceTimerId = window.setTimeout(() => {
+            paceTimerId = 0;
+            if (rafId) {
+              cancelAnimationFrame(rafId);
+              rafId = 0;
+            }
+            tickFrame(performance.now());
+          }, 36);
+        }
         rafId = requestAnimationFrame(tickFrame);
       } else {
         paceTimerId = window.setTimeout(() => {
@@ -928,6 +977,10 @@ export function CardiacTwin3D({
 
     const tickFrame = (nowMs: number) => {
       rafId = 0;
+      if (paceTimerId) {
+        window.clearTimeout(paceTimerId);
+        paceTimerId = 0;
+      }
       if (!shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
         return;
       }
@@ -1090,7 +1143,7 @@ export function CardiacTwin3D({
                   : 'bg-sky-50 border-sky-300 text-[#0369A1]'
             }`}
           >
-            {activeBaseline.shortLabel}
+            {isVi ? RHYTHM_SHORT_VI[simState.rhythm] : activeBaseline.shortLabel}
           </span>
           <span
             data-testid="cardiac-fps-pill"
@@ -1283,11 +1336,11 @@ export function CardiacTwin3D({
         >
           <span className="inline-flex items-center gap-1 font-bold text-[#10B981]">
             <HeartPulseIcon className="w-3.5 h-3.5" />
-            <span>HR</span>
+            <span>{isVi ? 'Mạch' : 'HR'}</span>
             <span ref={hrDomRef}>{simState.hemodynamics.heartRateBpm}</span>
           </span>
           <span>
-            BP{' '}
+            {isVi ? 'HA' : 'BP'}{' '}
             <strong ref={bpDomRef} className="font-bold">
               {simState.hemodynamics.systolicBp}/{simState.hemodynamics.diastolicBp} (
               {simState.hemodynamics.mapMmHg})
@@ -1300,7 +1353,7 @@ export function CardiacTwin3D({
             </strong>
           </span>
           <span className="hidden sm:inline">
-            CO{' '}
+            {isVi ? 'CLT' : 'CO'}{' '}
             <strong ref={coDomRef}>
               {simState.hemodynamics.cardiacOutputLMin.toFixed(1)} L/m
             </strong>
@@ -1325,7 +1378,7 @@ export function CardiacTwin3D({
             <span className="text-cyan-400">
               {darkMode
                 ? isVi
-                  ? 'OBSIDIAN LAB'
+                  ? 'PHÒNG TỐI LAB'
                   : 'OBSIDIAN LAB IBL'
                 : isVi
                   ? 'PHÒNG MỔ SÁNG'
@@ -1549,7 +1602,9 @@ export function CardiacTwin3D({
               data-testid="cardiac-latest-audit-event"
               className="font-mono text-[10px] text-slate-400 leading-tight"
             >
-              {simState.eventLog[0].title}
+              {isVi
+                ? translateAuditTitleVi(simState.eventLog[0].title)
+                : simState.eventLog[0].title}
             </span>
           )}
         </div>

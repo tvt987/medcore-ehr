@@ -609,7 +609,13 @@ export function App() {
                       <p className="text-xs text-slate-400 mt-0.5">
                         {copy.monitoringFreq}:{' '}
                         <strong className="text-slate-200 dark:text-slate-200">
-                          {activeNews2.monitoringFrequency}
+                          {isVi
+                            ? activeNews2.riskLevel === 'high'
+                              ? 'Theo dõi monitor & sinh hiệu liên tục tại ICU'
+                              : activeNews2.riskLevel === 'medium'
+                                ? 'Đánh giá lại tối thiểu mỗi 1 giờ'
+                                : 'Đánh giá định kỳ mỗi 4–12 giờ'
+                            : activeNews2.monitoringFrequency}
                         </strong>
                       </p>
                     </div>
@@ -631,13 +637,13 @@ export function App() {
                   {/* Quick 7-Parameter RCP NEWS2 Summary Grid */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1">
                     {[
-                      ['RR', `${activePatient.vitals.respirationRate}/m`, activeNews2.breakdown.respirationRate],
+                      [isVi ? 'Nhịp thở' : 'RR', `${activePatient.vitals.respirationRate}/m`, activeNews2.breakdown.respirationRate],
                       ['SpO2', `${activePatient.vitals.spo2}%`, activeNews2.breakdown.spo2],
-                      ['O2', activePatient.vitals.supplementalO2 ? 'O2' : 'Air', activeNews2.breakdown.supplementalO2],
-                      ['SBP', `${activePatient.vitals.systolicBp}`, activeNews2.breakdown.systolicBp],
-                      ['HR', `${activePatient.vitals.heartRate}`, activeNews2.breakdown.heartRate],
-                      ['ACVPU', activePatient.vitals.consciousness, activeNews2.breakdown.consciousness],
-                      ['Temp', `${activePatient.vitals.temperatureC}°C`, activeNews2.breakdown.temperatureC],
+                      ['O2', activePatient.vitals.supplementalO2 ? 'O2' : isVi ? 'Khí trời' : 'Air', activeNews2.breakdown.supplementalO2],
+                      [isVi ? 'HA tâm thu' : 'SBP', `${activePatient.vitals.systolicBp}`, activeNews2.breakdown.systolicBp],
+                      [isVi ? 'Mạch' : 'HR', `${activePatient.vitals.heartRate}`, activeNews2.breakdown.heartRate],
+                      [isVi ? 'Tri giác' : 'ACVPU', activePatient.vitals.consciousness, activeNews2.breakdown.consciousness],
+                      [isVi ? 'Nhiệt độ' : 'Temp', `${activePatient.vitals.temperatureC}°C`, activeNews2.breakdown.temperatureC],
                     ].map(([label, val, score]) => (
                       <div
                         key={String(label)}
@@ -670,14 +676,30 @@ export function App() {
                     <strong className="font-mono text-cyan-400 mr-2">
                       {copy.news2Protocol}:
                     </strong>
-                    {activeNews2.clinicalResponse}
+                    {isVi
+                      ? activeNews2.riskLevel === 'high'
+                        ? 'BÁO ĐỘNG ĐỎ HỒI SỨC — Triệu tập ngay Đội Cấp Cứu Nội Viện / Tim mạch can thiệp, kiểm soát đường thở & huyết động liên tục.'
+                        : activeNews2.riskLevel === 'medium'
+                          ? 'Cảnh báo trung bình — Bác sĩ điều trị thăm khám khẩn cấp trong vòng 30 phút và nâng cấp tần suất theo dõi.'
+                          : 'Nguy cơ thấp — Tiếp tục theo dõi sinh hiệu thường quy tại khoa.'
+                      : activeNews2.clinicalResponse}
                   </div>
                 </div>
 
                 <div className="pt-4 border-t border-slate-800/60 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
                   <span>
-                    Cockcroft-Gault CrCl: {activeRenal.creatinineClearanceMlMin} mL/min (
-                    {activeRenal.ckdStage})
+                    Cockcroft-Gault CrCl: {activeRenal.creatinineClearanceMlMin}{' '}
+                    {isVi ? 'mL/ph' : 'mL/min'} (
+                    {isVi
+                      ? activeRenal.ckdStage
+                          .replace('Stage', 'Giai đoạn')
+                          .replace('Severe', 'Nặng')
+                          .replace('Moderate', 'Trung bình')
+                          .replace('Mild', 'Nhẹ')
+                          .replace('Normal', 'Bình thường')
+                          .replace('Kidney Failure', 'Suy thận giai đoạn cuối')
+                      : activeRenal.ckdStage}
+                    )
                   </span>
                   <span>
                     {isVi
@@ -726,6 +748,7 @@ export function App() {
               }
               copy={copy}
               darkMode={darkMode}
+              locale={locale}
             />
           </div>
         </div>
@@ -744,7 +767,9 @@ export function App() {
             {copy.appName} v4.2 · {copy.syntheticNotice}
           </span>
           <span className="font-mono">
-            3D Surgical Cardiology Theater · 200J Biphasic Defib · RCP NEWS2 · Cockcroft-Gault · HL7 FHIR R4 · Zero-PHI
+            {isVi
+              ? 'Phòng Mổ Tim 3D · Sốc Điện Hai Pha 200J · Cảnh Báo RCP NEWS2 · Cockcroft-Gault · HL7 FHIR R4 · Bảo Mật Zero-PHI'
+              : '3D Surgical Cardiology Theater · 200J Biphasic Defib · RCP NEWS2 · Cockcroft-Gault · HL7 FHIR R4 · Zero-PHI'}
           </span>
         </div>
       </footer>

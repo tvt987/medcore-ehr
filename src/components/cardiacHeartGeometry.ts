@@ -367,30 +367,32 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
 
   const aortaPbrMat = registry.track(
     new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0xe11d48),
+      color: new THREE.Color(0xbe1936),
       map: pbr.arterial.map,
       normalMap: pbr.arterial.normalMap,
-      normalScale: new THREE.Vector2(0.18, 0.18),
+      normalScale: new THREE.Vector2(0.20, 0.20),
       roughnessMap: pbr.arterial.roughnessMap,
       emissiveMap: pbr.arterial.emissiveMap,
-      emissive: new THREE.Color(0x4c0519),
-      emissiveIntensity: 0.42,
-      roughness: 0.26,
-      metalness: 0.06,
+      emissive: new THREE.Color(0x2a040e),
+      emissiveIntensity: 0.20,
+      roughness: 0.24,
+      metalness: 0.05,
     }),
   );
 
+  // Anatomical wet deoxygenated venous indigo-slate (zero primary-blue plastic hose)
   const venousPbrMat = registry.track(
     new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0x2563eb),
+      color: new THREE.Color(0x344973),
       map: pbr.venous.map,
       normalMap: pbr.venous.normalMap,
-      normalScale: new THREE.Vector2(0.18, 0.18),
+      normalScale: new THREE.Vector2(0.20, 0.20),
       roughnessMap: pbr.venous.roughnessMap,
-      emissive: new THREE.Color(0x0c2461),
-      emissiveIntensity: 0.36,
-      roughness: 0.28,
-      metalness: 0.08,
+      aoMap: pbr.myocardium.aoMap,
+      emissive: new THREE.Color(0x0b1629),
+      emissiveIntensity: 0.16,
+      roughness: 0.23,
+      metalness: 0.06,
     }),
   );
 
@@ -690,15 +692,36 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
   heartGroup.add(aortaGroup);
   raycastTargets.push(aortaMesh);
 
+  // Sculpted RV Conus Arteriosus / Infundibulum root flaring organically into the Pulmonary Trunk
+  const conusRootGeo = registry.track(
+    createTaperedTubeGeometry(
+      new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.24, -0.06, 0.36),
+        new THREE.Vector3(-0.20, 0.12, 0.44),
+        new THREE.Vector3(-0.15, 0.26, 0.46),
+      ]),
+      14,
+      0.295,
+      0.202,
+      16,
+    ),
+  );
+  const conusRootMesh = new THREE.Mesh(conusRootGeo, myocardiumShaderMat);
+  conusRootMesh.castShadow = true;
+  conusRootMesh.renderOrder = 3;
+  conusRootMesh.userData.isHeroTarget = true;
+  heartGroup.add(conusRootMesh);
+
   // ── 6. Batched Pulmonary Artery Trunk + L/R Branches + SVC & IVC (~3,800 tris, 1 draw call!) ──
   const venousVesselGeos: THREE.BufferGeometry[] = [
     ...buildOpenVesselGeometries(
       [
-        new THREE.Vector3(-0.16, 0.20, 0.46),
-        new THREE.Vector3(-0.04, 0.62, 0.42),
+        new THREE.Vector3(-0.18, 0.10, 0.44),
+        new THREE.Vector3(-0.14, 0.28, 0.46),
+        new THREE.Vector3(-0.04, 0.64, 0.42),
         new THREE.Vector3(0.10, 0.90, 0.19),
       ],
-      0.195,
+      0.212,
       0.172,
       26,
       20,
@@ -1015,27 +1038,27 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
   normalizeWorldBoxUvs(bezelGeo, 0.55);
   titaniumParts.push(bezelGeo);
 
-  // Rear Biplane C-Arm Imaging Arch (sweeps behind heart at z = -1.45 so 0% foreground occlusion!)
+  // Rear Biplane C-Arm Imaging Arch (sweeps high above y = 4.95 so 0% overlap on Aortic Arch branches!)
   const cArmCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.0, 0.04, -1.95),
-    new THREE.Vector3(0.0, 0.95, -2.18),
-    new THREE.Vector3(0.0, 2.25, -1.95),
-    new THREE.Vector3(0.0, 3.35, -1.10),
-    new THREE.Vector3(0.0, 3.68, -0.15),
+    new THREE.Vector3(0.0, 0.04, -2.02),
+    new THREE.Vector3(0.0, 1.35, -2.38),
+    new THREE.Vector3(0.0, 3.15, -2.25),
+    new THREE.Vector3(0.0, 4.55, -1.35),
+    new THREE.Vector3(0.0, 4.98, -0.25),
   ]);
-  const cArmGeo = createTaperedTubeGeometry(cArmCurve, 38, 0.105, 0.072, 16);
+  const cArmGeo = createTaperedTubeGeometry(cArmCurve, 34, 0.095, 0.068, 14);
   normalizeWorldBoxUvs(cArmGeo, 0.55);
   titaniumParts.push(cArmGeo);
 
-  // Rear C-Arm Bolted Base Mounting Flange + Upper Flat-Panel Detector Detector Cowl
+  // Rear C-Arm Bolted Base Mounting Flange + Upper Flat-Panel Detector Cowl (high above camera frustum)
   const flangeGeo = new THREE.CylinderGeometry(0.24, 0.30, 0.14, 24);
-  flangeGeo.translate(0, 0.08, -1.95);
+  flangeGeo.translate(0, 0.08, -2.02);
   normalizeWorldBoxUvs(flangeGeo, 0.6);
   titaniumParts.push(flangeGeo);
 
-  const detectorGeo = new THREE.CylinderGeometry(0.38, 0.44, 0.11, 32);
-  detectorGeo.rotateX(0.32);
-  detectorGeo.translate(0, 3.66, -0.14);
+  const detectorGeo = new THREE.CylinderGeometry(0.32, 0.36, 0.09, 24);
+  detectorGeo.rotateX(0.28);
+  detectorGeo.translate(0, 4.96, -0.24);
   normalizeWorldBoxUvs(detectorGeo, 0.6);
   titaniumParts.push(detectorGeo);
 

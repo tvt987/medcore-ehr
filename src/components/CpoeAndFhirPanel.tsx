@@ -38,6 +38,46 @@ interface CpoeAndFhirPanelProps {
   fhirSlot?: ReactNode;
   copy: ClinicalCopy;
   darkMode: boolean;
+  locale?: 'en' | 'vi';
+}
+
+function translateTriggerTagVi(tag: string): string {
+  return tag
+    .replace('DDI:', 'Tương tác:')
+    .replace('Allergy:', 'Dị ứng:')
+    .replace('Renal CrCl < 30', 'Suy thận CrCl < 30')
+    .replace('Renal Check', 'Kiểm tra thận')
+    .replace('Safe Option', 'Lựa chọn an toàn')
+    .replace('Cross-Reactivity', 'Phản ứng chéo')
+    .replace('Warfarin Bleed', 'Nguy cơ chảy máu')
+    .replace('Hyperkalemia', 'Tăng Kali máu');
+}
+
+function translateDiagnosisVi(diag: string): string {
+  return diag
+    .replace(
+      'Acute Anterior STEMI with Cardiogenic Hypotension & CKD Stage 4',
+      'Nhồi máu cơ tim cấp ST chênh lên thành trước kèm hạ HA & suy thận mạn GĐ 4',
+    )
+    .replace('Iodinated Contrast Media', 'Thuốc cản quang chứa Iod');
+}
+
+function translateFreqLabelVi(freq: string): string {
+  return freq
+    .replace('q5min PRN ischemic pain (hold if SBP < 90)', 'mỗi 5 phút khi đau ngực (ngưng nếu HATT < 90)')
+    .replace('Once daily', '1 lần/ngày')
+    .replace('BID (titrate to HR & MAP)', '2 lần/ngày (chỉnh liều theo mạch & HA)')
+    .replace('x/day', ' lần/ngày');
+}
+
+function translateCkdStageVi(stage: string): string {
+  return stage
+    .replace('Stage', 'Giai đoạn')
+    .replace('Severe', 'Nặng')
+    .replace('Moderate', 'Trung bình')
+    .replace('Mild', 'Nhẹ')
+    .replace('Normal', 'Bình thường')
+    .replace('Kidney Failure', 'Suy thận cuối');
 }
 
 function getPatientQuickTriggers(patient: PatientRecord): Array<{
@@ -104,7 +144,9 @@ export function CpoeAndFhirPanel({
   fhirSlot,
   copy,
   darkMode,
+  locale = 'en',
 }: CpoeAndFhirPanelProps) {
+  const isVi = locale === 'vi';
   const [selectedDrugId, setSelectedDrugId] = useState<string>('acetaminophen');
   const [doseMg, setDoseMg] = useState<number>(650);
   const [dosesPerDay, setDosesPerDay] = useState<number>(4);
@@ -248,11 +290,13 @@ export function CpoeAndFhirPanel({
               {patient.fullName}{' '}
               <span className="font-mono text-[10.5px] font-normal opacity-75">
                 ({patient.ageYears}
-                {patient.sex === 'female' ? 'F' : 'M'} · {patient.bed})
+                {patient.sex === 'female' ? (isVi ? ' Nữ' : 'F') : isVi ? ' Nam' : 'M'} ·{' '}
+                {patient.bed})
               </span>
             </div>
             <div className={`font-mono text-[10px] leading-snug mt-0.5 ${muted}`}>
-              {patient.mrn} · [{patient.icd10Code}] {patient.primaryDiagnosis}
+              {patient.mrn} · [{patient.icd10Code}]{' '}
+              {isVi ? translateDiagnosisVi(patient.primaryDiagnosis) : patient.primaryDiagnosis}
             </div>
           </div>
           <span
@@ -267,7 +311,7 @@ export function CpoeAndFhirPanel({
             NEWS2 {news2.totalScore}
           </span>
         </div>
-        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 font-mono text-[10px]">
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 font-mono text-[10px]">
           <span
             className={
               renal.creatinineClearanceMlMin < 30
@@ -275,11 +319,14 @@ export function CpoeAndFhirPanel({
                 : 'text-emerald-400 font-semibold'
             }
           >
-            CrCl {renal.creatinineClearanceMlMin} mL/min ({renal.ckdStage})
+            CrCl {renal.creatinineClearanceMlMin} {isVi ? 'mL/ph' : 'mL/min'} (
+            {isVi ? translateCkdStageVi(renal.ckdStage) : renal.ckdStage})
           </span>
           <span>
             {patient.allergies.length > 0
-              ? patient.allergies.map((a) => a.substance).join(', ')
+              ? patient.allergies
+                  .map((a) => (isVi ? translateDiagnosisVi(a.substance) : a.substance))
+                  .join(', ')
               : 'NKDA'}
           </span>
         </div>
@@ -287,7 +334,7 @@ export function CpoeAndFhirPanel({
 
       {/* TAB 1: CPOE & DRUG SAFETY GUARD */}
       {activeTab === 'cpoe' ? (
-        <div className="p-3.5 flex flex-col gap-3.5 overflow-y-auto clinical-scroll flex-1">
+        <div className="p-2.5 flex flex-col gap-2.5 overflow-y-auto clinical-scroll flex-1">
           {signedToast && (
             <div
               role="status"
@@ -337,8 +384,10 @@ export function CpoeAndFhirPanel({
                             RxNorm {med.rxNormCode}
                           </span>
                         </div>
-                        <div className={`font-mono text-[11px] mt-0.5 ${muted}`}>
-                          {med.doseMg} mg {med.route} • {med.frequencyLabel} ({mgKgDay} mg/kg/d)
+                        <div className={`font-mono text-[10.5px] mt-0.5 ${muted}`}>
+                          {med.doseMg} mg {med.route} •{' '}
+                          {isVi ? translateFreqLabelVi(med.frequencyLabel) : med.frequencyLabel} (
+                          {mgKgDay} {isVi ? 'mg/kg/ngày' : 'mg/kg/d'})
                         </div>
                         {med.overrideReason && (
                           <div className="text-[10px] text-[#E11D48] font-medium mt-0.5">
@@ -397,7 +446,9 @@ export function CpoeAndFhirPanel({
                       }`}
                     >
                       {drug.genericName}{' '}
-                      <span className="opacity-75 text-[10px]">({item.tag})</span>
+                      <span className="opacity-75 text-[10px]">
+                        ({isVi ? translateTriggerTagVi(item.tag) : item.tag})
+                      </span>
                     </button>
                   );
                 })}
@@ -470,7 +521,7 @@ export function CpoeAndFhirPanel({
 
             {/* Weight-Based & Renal Pharmacokinetics Readout */}
             <div
-              className={`rounded-lg border p-2.5 mb-3 text-[11px] ${
+              className={`rounded-lg border p-2 mb-2.5 text-[11px] ${
                 darkMode
                   ? 'bg-[#0B1220] border-slate-800'
                   : 'bg-white border-slate-200'
@@ -485,14 +536,22 @@ export function CpoeAndFhirPanel({
                   <strong>{safetyReport.weightDoseCheck.totalDailyDoseMg} mg</strong>
                 </div>
                 <div>
-                  Dose/kg:{' '}
-                  <strong>{safetyReport.weightDoseCheck.dailyDoseMgPerKg} mg/kg/d</strong>
+                  {isVi ? 'Liều/kg' : 'Dose/kg'}:{' '}
+                  <strong>
+                    {safetyReport.weightDoseCheck.dailyDoseMgPerKg}{' '}
+                    {isVi ? 'mg/kg/ngày' : 'mg/kg/d'}
+                  </strong>
                 </div>
                 <div>
-                  CrCl: <strong>{safetyReport.renalFunction.creatinineClearanceMlMin} mL/m</strong>
+                  CrCl:{' '}
+                  <strong>
+                    {safetyReport.renalFunction.creatinineClearanceMlMin}{' '}
+                    {isVi ? 'mL/ph' : 'mL/m'}
+                  </strong>
                 </div>
                 <div>
-                  Max/d: <strong>{safetyReport.candidateDrug.maxDailyDoseMg} mg</strong>
+                  {isVi ? 'Tối đa/ngày' : 'Max/d'}:{' '}
+                  <strong>{safetyReport.candidateDrug.maxDailyDoseMg} mg</strong>
                 </div>
               </div>
               <p
@@ -502,7 +561,11 @@ export function CpoeAndFhirPanel({
                     : 'text-[#D97706] dark:text-amber-300'
                 }`}
               >
-                {safetyReport.weightDoseCheck.message}
+                {isVi
+                  ? safetyReport.weightDoseCheck.status === 'therapeutic'
+                    ? `Trong giới hạn an toàn theo cân nặng (${safetyReport.weightDoseCheck.dailyDoseMgPerKg} mg/kg/ngày; trần ${safetyReport.candidateDrug.maxDailyDoseMg} mg/ngày).`
+                    : `Cảnh báo vượt ngưỡng liều khuyến cáo (${safetyReport.weightDoseCheck.totalDailyDoseMg} mg/ngày so với trần ${safetyReport.candidateDrug.maxDailyDoseMg} mg/ngày).`
+                  : safetyReport.weightDoseCheck.message}
               </p>
             </div>
 
