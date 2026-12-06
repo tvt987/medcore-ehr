@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, startTransition, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import type {
   ActiveMedicationOrder,
   News2Assessment,
@@ -159,9 +159,11 @@ export function CpoeAndFhirPanel({
   const selectDrugFromFormulary = (drugId: string) => {
     const drug = getFormularyDrug(drugId);
     if (!drug) return;
-    setSelectedDrugId(drug.id);
-    setDoseMg(drug.defaultSingleDoseMg);
-    setDosesPerDay(drug.defaultDosesPerDay);
+    startTransition(() => {
+      setSelectedDrugId(drug.id);
+      setDoseMg(drug.defaultSingleDoseMg);
+      setDosesPerDay(drug.defaultDosesPerDay);
+    });
   };
 
   // Clear stale modal/toast on patient switch
@@ -171,16 +173,22 @@ export function CpoeAndFhirPanel({
     setSignedToast(null);
   }, [patient.id]);
 
+  // Deferred CPOE safety inputs so rapid medication/dose scrubbing never stutters 3D frames
+  const deferredPatient = useDeferredValue(patient);
+  const deferredDrugId = useDeferredValue(selectedDrugId);
+  const deferredDoseMg = useDeferredValue(doseMg);
+  const deferredDosesPerDay = useDeferredValue(dosesPerDay);
+
   // Live CPOE Safety Evaluation (includes verified safeSubstitute recommendation)
   const safetyReport = useMemo(
-    () => evaluateCpoeOrder(patient, selectedDrugId, doseMg, dosesPerDay),
-    [patient, selectedDrugId, doseMg, dosesPerDay]
+    () => evaluateCpoeOrder(deferredPatient, deferredDrugId, deferredDoseMg, deferredDosesPerDay),
+    [deferredPatient, deferredDrugId, deferredDoseMg, deferredDosesPerDay]
   );
 
   // Audit active regimen
   const activeRegimenAlerts = useMemo(
-    () => auditActiveMedicationRegimen(patient.medications),
-    [patient.medications]
+    () => auditActiveMedicationRegimen(deferredPatient.medications),
+    [deferredPatient.medications]
   );
 
   const applySafeSubstitute = (sub: SafeSubstituteRecommendation) => {
@@ -882,3 +890,5 @@ export function CpoeAndFhirPanel({
     </aside>
   );
 }
+
+export default CpoeAndFhirPanel;

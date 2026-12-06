@@ -410,11 +410,29 @@ function CloseMiniIcon({ className }: { className?: string }) {
 export interface ProjectDocsDrawerProps {
   darkMode: boolean;
   locale: 'en' | 'vi';
+  controlledOpen?: boolean;
+  onControlledClose?: () => void;
+  hideLauncher?: boolean;
 }
 
-export function ProjectDocsDrawer({ darkMode, locale }: ProjectDocsDrawerProps) {
+export function ProjectDocsDrawer({
+  darkMode,
+  locale,
+  controlledOpen,
+  onControlledClose,
+  hideLauncher = false,
+}: ProjectDocsDrawerProps) {
   const isVi = locale === 'vi';
-  const [isOpen, setIsOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const isOpen = isControlled ? controlledOpen : internalOpen;
+  const closeDrawer = useCallback(() => {
+    if (isControlled) {
+      onControlledClose?.();
+    } else {
+      setInternalOpen(false);
+    }
+  }, [isControlled, onControlledClose]);
   const [activeTabIdx, setActiveTabIdx] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
@@ -427,7 +445,7 @@ export function ProjectDocsDrawer({ darkMode, locale }: ProjectDocsDrawerProps) 
     [activeDoc.content],
   );
 
-  // Dispatch WebGL pause/resume event cleanly so background 3D uses 0% GPU while reading
+  // Dispatch WebGL pause/resume event cleanly so background 3D & Web Audio use 0% CPU while reading
   useEffect(() => {
     if (isOpen) {
       wasOpenRef.current = true;
@@ -462,7 +480,7 @@ export function ProjectDocsDrawer({ darkMode, locale }: ProjectDocsDrawerProps) 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        setIsOpen(false);
+        closeDrawer();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -470,7 +488,7 @@ export function ProjectDocsDrawer({ darkMode, locale }: ProjectDocsDrawerProps) 
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isOpen]);
+  }, [isOpen, closeDrawer]);
 
   const handleSwitchTab = useCallback((idx: number) => {
     setActiveTabIdx(idx);
@@ -506,7 +524,7 @@ export function ProjectDocsDrawer({ darkMode, locale }: ProjectDocsDrawerProps) 
             className="no-print fixed inset-0 z-50 flex items-center justify-end bg-slate-950/75 sm:p-3"
             onClick={(e) => {
               if (e.target === e.currentTarget) {
-                setIsOpen(false);
+                closeDrawer();
               }
             }}
           >
@@ -596,7 +614,7 @@ export function ProjectDocsDrawer({ darkMode, locale }: ProjectDocsDrawerProps) 
                   <button
                     type="button"
                     data-testid="project-docs-close-btn"
-                    onClick={() => setIsOpen(false)}
+                    onClick={closeDrawer}
                     aria-label={isVi ? 'Đóng tài liệu' : 'Close documentation'}
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
                       darkMode
@@ -916,23 +934,25 @@ export function ProjectDocsDrawer({ darkMode, locale }: ProjectDocsDrawerProps) 
 
   return (
     <>
-      <button
-        type="button"
-        data-testid="project-docs-launcher"
-        onClick={() => setIsOpen(true)}
-        aria-label={
-          isVi ? 'Mở Tài Liệu Dự Án & Kiến Trúc' : 'Open Project Documentation and Tech Dossier'
-        }
-        title={isVi ? 'Tài Liệu Dự Án (4 hồ sơ kỹ thuật)' : 'Docs & Tech Dossier (4 Markdown docs)'}
-        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
-          darkMode
-            ? 'border-cyan-700/80 bg-cyan-950/75 text-cyan-200 hover:bg-cyan-900/80'
-            : 'border-sky-300 bg-sky-50 text-[#0369A1] hover:bg-sky-100'
-        }`}
-      >
-        <BookDocIcon className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden lg:inline">{isVi ? 'Tài Liệu' : 'Docs & Tech'}</span>
-      </button>
+      {!hideLauncher && (
+        <button
+          type="button"
+          data-testid="project-docs-launcher"
+          onClick={() => setInternalOpen(true)}
+          aria-label={
+            isVi ? 'Mở Tài Liệu Dự Án & Kiến Trúc' : 'Open Project Documentation and Tech Dossier'
+          }
+          title={isVi ? 'Tài Liệu Dự Án (4 hồ sơ kỹ thuật)' : 'Docs & Tech Dossier (4 Markdown docs)'}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+            darkMode
+              ? 'border-cyan-700/80 bg-cyan-950/75 text-cyan-200 hover:bg-cyan-900/80'
+              : 'border-sky-300 bg-sky-50 text-[#0369A1] hover:bg-sky-100'
+          }`}
+        >
+          <BookDocIcon className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden lg:inline">{isVi ? 'Tài Liệu' : 'Docs & Tech'}</span>
+        </button>
+      )}
       {drawerModal}
     </>
   );

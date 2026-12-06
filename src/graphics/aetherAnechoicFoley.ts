@@ -97,6 +97,7 @@ export class ExtendedProceduralAudioFoley {
   private noiseLockedUntilSec = -1;
   private clickLockedUntilSec = -1;
   private detachVisibility: (() => void) | null = null;
+  private detachAutoSilence: (() => void) | null = null;
 
   constructor(profile: ExtendedFoleyProfileId = 'medcore-ecg') {
     this.profile = profile;
@@ -165,8 +166,56 @@ export class ExtendedProceduralAudioFoley {
   }
 
   /**
+   * Auto-silences Web Audio immediately when the tab hides (`document.hidden`),
+   * when `tvt:pause-bg-webgl` pauses background simulation (e.g. Docs open),
+   * or on `pagehide`, invoking `onSilenced` so UI pills stay cleanly synchronized.
+   */
+  attachAutoSilenceGuards(onSilenced?: () => void): () => void {
+    if (this.detachAutoSilence) return this.detachAutoSilence;
+    const cleanups: Array<() => void> = [];
+
+    const silenceNow = () => {
+      const wasEnabled = this.enabled;
+      this.mute();
+      if (wasEnabled) {
+        onSilenced?.();
+      }
+    };
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      const onVisChange = () => {
+        if (document.hidden) silenceNow();
+      };
+      document.addEventListener('visibilitychange', onVisChange);
+      cleanups.push(() => document.removeEventListener('visibilitychange', onVisChange));
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      const onPauseBgWebgl = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ paused?: boolean }>).detail;
+        if (detail?.paused) silenceNow();
+      };
+      const onPageHide = () => silenceNow();
+      window.addEventListener('tvt:pause-bg-webgl', onPauseBgWebgl);
+      window.addEventListener('pagehide', onPageHide);
+      cleanups.push(() => {
+        window.removeEventListener('tvt:pause-bg-webgl', onPauseBgWebgl);
+        window.removeEventListener('pagehide', onPageHide);
+      });
+    }
+
+    this.detachAutoSilence = () => {
+      for (const fn of cleanups) fn();
+      cleanups.length = 0;
+      this.detachAutoSilence = null;
+    };
+    return this.detachAutoSilence;
+  }
+
+  /**
    * Allocates the 9-node AudioGraph pool ONCE inside a user pointer/key gesture.
-   * Safe against `mute()` or `dispose()` executing while `ctx.resume()` is pending.
+   * Safe against `mute()` or `dispose()` executing while `ctx.resume()` is pending,
+   * and returns `false` cleanly if Web Audio is unavailable or blocked.
    */
   async unlockFromGesture(): Promise<boolean> {
     if (this.disposed) return false;
@@ -175,7 +224,13 @@ export class ExtendedProceduralAudioFoley {
     const epoch = this.muteEpoch;
 
     if (!this.graph) {
-      const ctx = new Ctor();
+      let ctx: AudioContext;
+      try {
+        ctx = new Ctor();
+      } catch {
+        this.enabled = false;
+        return false;
+      }
       const now = this.safeNow(ctx);
 
       const masterGain = ctx.createGain();
@@ -262,9 +317,26 @@ export class ExtendedProceduralAudioFoley {
     this.noiseLockedUntilSec = -1;
     this.clickLockedUntilSec = -1;
     if (this.graph) {
-      const now = this.safeNow(this.graph.ctx);
-      this.graph.masterGain.gain.cancelScheduledValues(now);
-      this.graph.masterGain.gain.setTargetAtTime(EPS_GAIN, now, 0.02);
+      const g = this.graph;
+      const now = this.safeNow(g.ctx);
+      g.masterGain.gain.cancelScheduledValues(now);
+      g.masterGain.gain.setTargetAtTime(EPS_GAIN, now, 0.015);
+      g.toneGain.gain.cancelScheduledValues(now);
+      g.toneGain.gain.setTargetAtTime(EPS_GAIN, now, 0.012);
+      g.clickGain.gain.cancelScheduledValues(now);
+      g.clickGain.gain.setTargetAtTime(EPS_GAIN, now, 0.01);
+      g.noiseGain.gain.cancelScheduledValues(now);
+      g.noiseGain.gain.setTargetAtTime(EPS_GAIN, now, 0.015);
+      if (g.ctx.state === 'running' && typeof g.ctx.suspend === 'function') {
+        try {
+          const maybePromise = g.ctx.suspend();
+          if (maybePromise && typeof maybePromise.catch === 'function') {
+            void maybePromise.catch(() => {});
+          }
+        } catch {
+          // Ignore mock or restricted suspend errors
+        }
+      }
     }
   }
 
@@ -446,6 +518,7 @@ export class ExtendedProceduralAudioFoley {
     this.enabled = false;
     this.wasAlarmActive = false;
     if (this.detachVisibility) this.detachVisibility();
+    if (this.detachAutoSilence) this.detachAutoSilence();
     const g = this.graph;
     this.graph = null;
     if (!g) return;

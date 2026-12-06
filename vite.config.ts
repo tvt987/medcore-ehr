@@ -2,11 +2,28 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
+const DEFERRED_CHUNK_PREFIXES = [
+  'vendor-three',
+  'cardiac-stage-3d',
+  'cpoe-workbench',
+  'workbench-deep',
+  'ProjectDocsDrawer',
+] as const;
+
 export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss()],
   build: {
     chunkSizeWarningLimit: 700,
+    modulePreload: {
+      polyfill: true,
+      resolveDependencies(_filename, deps) {
+        return deps.filter(
+          (dep) =>
+            !DEFERRED_CHUNK_PREFIXES.some((prefix) => dep.includes(prefix)),
+        );
+      },
+    },
     rollupOptions: {
       output: {
         manualChunks(rawId) {
@@ -20,13 +37,26 @@ export default defineConfig({
             return 'vendor-react';
           }
 
+          if (id.includes('node_modules/three/')) {
+            return 'vendor-three';
+          }
+
           if (
-            id.includes('node_modules/three/') ||
             id.includes('/src/components/CardiacTwin3D') ||
             id.includes('/src/components/cardiacHeartGeometry') ||
-            id.includes('/src/graphics/')
+            id.includes('/src/graphics/') ||
+            id.includes('/src/engines/cardiacCodeBlueEngine') ||
+            id.includes('/src/engines/clinicalActivityDirector') ||
+            id.includes('/src/engines/cardiacGuidedTour')
           ) {
-            return 'vendor-three';
+            return 'cardiac-stage-3d';
+          }
+
+          if (
+            id.includes('/src/components/CpoeAndFhirPanel') ||
+            id.includes('/src/engines/drugInteractionEngine')
+          ) {
+            return 'cpoe-workbench';
           }
 
           if (
@@ -51,13 +81,15 @@ export default defineConfig({
           }
 
           if (
-            id.includes('/src/components/CpoeAndFhirPanel') ||
+            id.includes('/src/components/WardQueueSidebar') ||
             id.includes('/src/components/Icons') ||
-            id.includes('/src/engines/') ||
+            id.includes('/src/engines/triageNews2Engine') ||
+            id.includes('/src/engines/renalCalcEngine') ||
+            id.includes('/src/engines/studioMotion') ||
             id.includes('/src/data/') ||
             id.includes('/src/i18n/')
           ) {
-            return 'clinical-domain';
+            return 'clinical-core';
           }
 
           return undefined;

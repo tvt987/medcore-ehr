@@ -65,6 +65,7 @@ export interface RenderTierProfile {
   readonly tierLabel: 'SW' | 'GPU';
   readonly maxDpr: number;
   readonly shadowMapSize: number;
+  readonly shadowMapType: 'basic' | 'pcf-soft';
   readonly minFrameIntervalMs: number;
 }
 
@@ -100,6 +101,7 @@ export function detectRenderTier(
       tierLabel: 'SW',
       maxDpr: 0.75,
       shadowMapSize: 512,
+      shadowMapType: 'basic',
       minFrameIntervalMs: 130,
     };
   }
@@ -109,6 +111,7 @@ export function detectRenderTier(
     tierLabel: 'GPU',
     maxDpr: 2.0,
     shadowMapSize: 2048,
+    shadowMapType: 'pcf-soft',
     minFrameIntervalMs: 0,
   };
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
   ACLS_DRUG_CATALOG,
@@ -19,6 +19,16 @@ import {
   type CardiacSimulatorState,
   type DefibState,
 } from '../engines/cardiacCodeBlueEngine';
+import {
+  CARDIAC_TOUR_STOPS,
+  advanceGuidedTour,
+  createInitialGuidedTourState,
+  evaluateGuidedTourCamera,
+  selectGuidedTourStop,
+  stopGuidedTour,
+  toggleGuidedTour,
+  type GuidedTourState,
+} from '../engines/cardiacGuidedTour';
 import {
   CLINICAL_ACTIVITY_PHASES,
   CLINICAL_ACTIVITY_PHASE_ORDER,
@@ -50,6 +60,7 @@ import {
   AlertTriangleIcon,
   BoltIcon,
   CheckIcon,
+  CompassTourIcon,
   CrosshairPinIcon,
   HeartPulseIcon,
   MoonIcon,
@@ -233,12 +244,15 @@ export function CardiacTwin3D({
   const [directorState, setDirectorState] = useState<ClinicalDirectorState>(() =>
     createInitialClinicalDirectorState(true),
   );
+  const [tourState, setTourState] = useState<GuidedTourState>(() =>
+    createInitialGuidedTourState(false),
+  );
   const [internalPaused, setInternalPaused] = useState(false);
   const isPaused = externalPaused ?? internalPaused;
 
   const [xrayMode, setXrayMode] = useState(false);
   const [selectedHotspot, setSelectedHotspot] = useState<AnatomyHotspotId | null>(null);
-  // Wave 13 Audio Foley starts muted by default and unlocks strictly on user gesture
+  // Wave 13/19 Audio Foley starts opt-in muted by default and unlocks strictly on user gesture
   const [audioUnmuted, setAudioUnmuted] = useState(false);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
 
@@ -272,6 +286,7 @@ export function CardiacTwin3D({
 
   const simRef = useRef<CardiacSimulatorState>(simState);
   const directorRef = useRef<ClinicalDirectorState>(directorState);
+  const tourRef = useRef<GuidedTourState>(tourState);
   const prevPatientIdRef = useRef<string>(patient.id);
   const uiSyncRef = useRef({
     xrayMode,
@@ -292,8 +307,12 @@ export function CardiacTwin3D({
     phi: CAMERA_PRESETS.anterior.phi,
     targetTheta: CAMERA_PRESETS.anterior.theta,
     targetPhi: CAMERA_PRESETS.anterior.phi,
+    targetX: 0,
+    desiredTargetX: 0,
     targetY: CAMERA_PRESETS.anterior.targetY,
     desiredTargetY: CAMERA_PRESETS.anterior.targetY,
+    targetZ: 0.04,
+    desiredTargetZ: 0.04,
     radiusScale: CAMERA_PRESETS.anterior.radiusScale,
     desiredRadiusScale: CAMERA_PRESETS.anterior.radiusScale,
     isDragging: false,
@@ -363,12 +382,76 @@ export function CardiacTwin3D({
     }
   }, [onTogglePause]);
 
+  const cancelTourIfActive = useCallback(() => {
+    if (!tourRef.current.active) return;
+    const stopped = stopGuidedTour(tourRef.current);
+    tourRef.current = stopped;
+    startTransition(() => {
+      setTourState(stopped);
+    });
+  }, []);
+
+  const syncTourStopScene = useCallback((stopIdx: number) => {
+    const stop = CARDIAC_TOUR_STOPS[stopIdx];
+    if (!stop) return;
+    const o = orbitRef.current;
+    o.userInteracted = false;
+    o.targetTheta = stop.camera.theta;
+    o.targetPhi = stop.camera.phi;
+    o.desiredTargetX = stop.camera.targetX;
+    o.desiredTargetY = stop.camera.targetY;
+    o.desiredTargetZ = stop.camera.targetZ;
+    o.desiredRadiusScale = stop.camera.radiusScale;
+    setSelectedHotspot(stop.highlightHotspot);
+    if (directorRef.current.phase !== stop.recommendedPhase) {
+      const nextDir = selectClinicalPhase(
+        directorRef.current,
+        stop.recommendedPhase,
+        false,
+      );
+      directorRef.current = nextDir;
+      startTransition(() => {
+        setDirectorState(nextDir);
+      });
+    }
+  }, []);
+
+  const handleToggleGuidedTour = useCallback(() => {
+    const nextTour = toggleGuidedTour(tourRef.current);
+    tourRef.current = nextTour;
+    startTransition(() => {
+      setTourState(nextTour);
+    });
+    if (nextTour.active) {
+      syncTourStopScene(nextTour.stopIndex);
+      requestBurstFramesRef.current?.(32);
+    } else {
+      requestBurstFramesRef.current?.(16);
+    }
+  }, [syncTourStopScene]);
+
+  const handleSelectTourStop = useCallback(
+    (stopIndex: number) => {
+      const nextTour = selectGuidedTourStop(tourRef.current, stopIndex, true);
+      tourRef.current = nextTour;
+      startTransition(() => {
+        setTourState(nextTour);
+      });
+      syncTourStopScene(nextTour.stopIndex);
+      requestBurstFramesRef.current?.(32);
+    },
+    [syncTourStopScene],
+  );
+
   const handleToggleAudioFoley = useCallback(() => {
     const foley = foleyRef.current;
     if (!foley) return;
     if (!audioUnmuted) {
-      foley.unlockFromGesture();
-      setAudioUnmuted(true);
+      void foley.unlockFromGesture().then((unlocked) => {
+        if (foleyRef.current === foley) {
+          setAudioUnmuted(unlocked);
+        }
+      });
     } else {
       foley.mute();
       setAudioUnmuted(false);
@@ -376,16 +459,19 @@ export function CardiacTwin3D({
   }, [audioUnmuted]);
 
   const handleResetCamera = useCallback(() => {
+    cancelTourIfActive();
     const o = orbitRef.current;
     const preset = uiSyncRef.current.xrayMode ? CAMERA_PRESETS.cutaway : CAMERA_PRESETS.anterior;
     o.targetTheta = preset.theta;
     o.targetPhi = preset.phi;
+    o.desiredTargetX = 0;
     o.desiredTargetY = preset.targetY;
+    o.desiredTargetZ = 0.04;
     o.desiredRadiusScale = preset.radiusScale;
     o.userInteracted = false;
     setSelectedHotspot(null);
     requestBurstFramesRef.current?.(20);
-  }, []);
+  }, [cancelTourIfActive]);
 
   useEffect(() => {
     if (resetSignal > 0) {
@@ -393,14 +479,19 @@ export function CardiacTwin3D({
     }
   }, [resetSignal, handleResetCamera]);
 
-  const handleZoomStep = useCallback((deltaScale: number) => {
-    const o = orbitRef.current;
-    o.userInteracted = true;
-    o.desiredRadiusScale = Math.max(0.66, Math.min(1.42, o.desiredRadiusScale + deltaScale));
-    requestBurstFramesRef.current?.(16);
-  }, []);
+  const handleZoomStep = useCallback(
+    (deltaScale: number) => {
+      cancelTourIfActive();
+      const o = orbitRef.current;
+      o.userInteracted = true;
+      o.desiredRadiusScale = Math.max(0.66, Math.min(1.42, o.desiredRadiusScale + deltaScale));
+      requestBurstFramesRef.current?.(16);
+    },
+    [cancelTourIfActive],
+  );
 
   const handleToggleXrayCutaway = useCallback(() => {
+    cancelTourIfActive();
     telemetryGuardRef.current?.skipNextFrames(2);
     setXrayMode((prev) => {
       const nextXray = !prev;
@@ -408,32 +499,40 @@ export function CardiacTwin3D({
       const preset = nextXray ? CAMERA_PRESETS.cutaway : CAMERA_PRESETS.anterior;
       o.targetTheta = preset.theta;
       o.targetPhi = preset.phi;
+      o.desiredTargetX = 0;
       o.desiredTargetY = preset.targetY;
+      o.desiredTargetZ = 0.04;
       o.desiredRadiusScale = preset.radiusScale;
       o.userInteracted = true;
       requestBurstFramesRef.current?.(22);
       return nextXray;
     });
-  }, []);
+  }, [cancelTourIfActive]);
 
-  const handleSelectHotspot = useCallback((id: AnatomyHotspotId) => {
-    setSelectedHotspot((prev) => {
-      const next = prev === id ? null : id;
-      const o = orbitRef.current;
-      if (next) {
-        const angle = HOTSPOT_CAMERA_ANGLES[next];
-        o.targetTheta = angle.theta;
-        o.targetPhi = angle.phi;
-        o.desiredTargetY = angle.targetY;
-        o.desiredRadiusScale = angle.radiusScale;
-        o.userInteracted = true;
-      } else {
-        o.desiredRadiusScale = uiSyncRef.current.xrayMode ? 0.84 : 1.0;
-      }
-      requestBurstFramesRef.current?.(20);
-      return next;
-    });
-  }, []);
+  const handleSelectHotspot = useCallback(
+    (id: AnatomyHotspotId) => {
+      cancelTourIfActive();
+      setSelectedHotspot((prev) => {
+        const next = prev === id ? null : id;
+        const o = orbitRef.current;
+        if (next) {
+          const angle = HOTSPOT_CAMERA_ANGLES[next];
+          o.targetTheta = angle.theta;
+          o.targetPhi = angle.phi;
+          o.desiredTargetX = 0;
+          o.desiredTargetY = angle.targetY;
+          o.desiredTargetZ = 0.04;
+          o.desiredRadiusScale = angle.radiusScale;
+          o.userInteracted = true;
+        } else {
+          o.desiredRadiusScale = uiSyncRef.current.xrayMode ? 0.84 : 1.0;
+        }
+        requestBurstFramesRef.current?.(20);
+        return next;
+      });
+    },
+    [cancelTourIfActive],
+  );
 
   const handleTriggerRhythm = useCallback((rhythm: CardiacRhythmId) => {
     const next = triggerCardiacRhythm(simRef.current, rhythm, simRef.current.simTimeSec);
@@ -479,17 +578,20 @@ export function CardiacTwin3D({
     simRef.current = next;
     setSimState(next);
 
+    cancelTourIfActive();
     const o = orbitRef.current;
     o.targetTheta = 0.08;
     o.targetPhi = 1.45;
+    o.desiredTargetX = 0;
     o.desiredTargetY = 0.30;
+    o.desiredTargetZ = 0.04;
     o.desiredRadiusScale = 0.95;
     o.userInteracted = true;
 
     foleyRef.current?.triggerDefibDischarge();
     requestBurstFramesRef.current?.(24);
     onOpenDeepWorkbench?.();
-  }, [onOpenDeepWorkbench]);
+  }, [cancelTourIfActive, onOpenDeepWorkbench]);
 
   const handlePushAclsDrug = useCallback((drugId: AclsDrugId) => {
     const next = administerAclsDrug(simRef.current, drugId, simRef.current.simTimeSec);
@@ -505,6 +607,9 @@ export function CardiacTwin3D({
 
     const foley = new ExtendedProceduralAudioFoley('medcore-ecg');
     foleyRef.current = foley;
+    const detachAudioGuards = foley.attachAutoSilenceGuards(() => {
+      setAudioUnmuted(false);
+    });
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -517,6 +622,7 @@ export function CardiacTwin3D({
       });
     } catch {
       setWebglUnavailable(true);
+      detachAudioGuards();
       foley.dispose();
       foleyRef.current = null;
       return;
@@ -530,8 +636,8 @@ export function CardiacTwin3D({
     renderer.toneMappingExposure = 1.12;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type =
-      tierProfile.tier === 'balanced-swiftshader'
-        ? THREE.PCFShadowMap
+      tierProfile.shadowMapType === 'basic'
+        ? THREE.BasicShadowMap
         : THREE.PCFSoftShadowMap;
     // Dirty-guarded shadow map updates — bake on mount & lighting change, never every rAF
     renderer.shadowMap.autoUpdate = false;
@@ -655,6 +761,11 @@ export function CardiacTwin3D({
     const domEl = renderer.domElement;
 
     const onPointerDown = (ev: PointerEvent) => {
+      if (tourRef.current.active) {
+        const stopped = stopGuidedTour(tourRef.current);
+        tourRef.current = stopped;
+        startTransition(() => setTourState(stopped));
+      }
       const o = orbitRef.current;
       o.isDragging = true;
       o.userInteracted = true;
@@ -712,7 +823,9 @@ export function CardiacTwin3D({
             const angle = HOTSPOT_CAMERA_ANGLES[foundId];
             o.targetTheta = angle.theta;
             o.targetPhi = angle.phi;
+            o.desiredTargetX = 0;
             o.desiredTargetY = angle.targetY;
+            o.desiredTargetZ = 0.04;
             o.desiredRadiusScale = angle.radiusScale;
             setSelectedHotspot((prev) => (prev === foundId ? null : foundId));
             requestBurstFramesRef.current?.(20);
@@ -908,12 +1021,40 @@ export function CardiacTwin3D({
         const dirStep = advanceClinicalDirector(directorRef.current, clampedActorDt);
         directorRef.current = dirStep.state;
 
+        // Advance Wave 19 4-Stop Guided Cinematic Camera Tour (clamped dt <= 0.05s)
+        if (tourRef.current.active && clampedActorDt > 0) {
+          const tourStep = advanceGuidedTour(tourRef.current, clampedActorDt);
+          tourRef.current = tourStep.state;
+          if (tourStep.stopChanged) {
+            startTransition(() => {
+              setTourState(tourStep.state);
+            });
+            const nextStop = CARDIAC_TOUR_STOPS[tourStep.state.stopIndex];
+            if (nextStop) {
+              setSelectedHotspot(nextStop.highlightHotspot);
+              if (directorRef.current.phase !== nextStop.recommendedPhase) {
+                const syncedDir = selectClinicalPhase(
+                  directorRef.current,
+                  nextStop.recommendedPhase,
+                  false,
+                );
+                directorRef.current = syncedDir;
+                startTransition(() => {
+                  setDirectorState(syncedDir);
+                });
+              }
+            }
+          }
+        }
+
         let shouldSyncReactSim =
           nextSim.defib.state !== lastSyncedDefibState ||
           nextSim.defib.roscActive !== lastSyncedRosc;
 
         if (dirStep.phaseChanged) {
-          setDirectorState(dirStep.state);
+          startTransition(() => {
+            setDirectorState(dirStep.state);
+          });
           const nextSpec = CLINICAL_ACTIVITY_PHASES[dirStep.state.phase];
           if (nextSim.rhythm !== nextSpec.recommendedRhythm) {
             nextSim = triggerCardiacRhythm(
@@ -930,7 +1071,9 @@ export function CardiacTwin3D({
         if (shouldSyncReactSim) {
           lastSyncedDefibState = nextSim.defib.state;
           lastSyncedRosc = nextSim.defib.roscActive;
-          setSimState(nextSim);
+          startTransition(() => {
+            setSimState(nextSim);
+          });
         }
       }
 
@@ -943,21 +1086,31 @@ export function CardiacTwin3D({
 
       syncLightingRigIfDirty(lightingPresetRef.current);
 
-      // Smooth exponential camera damping
+      // Smooth exponential camera damping (Guided Tour or User/Idle Orbit — 0 allocations)
       const o = orbitRef.current;
-      if (!o.isDragging && !o.userInteracted && dtSec > 0) {
+      if (tourRef.current.active && !o.isDragging) {
+        const tourPose = evaluateGuidedTourCamera(tourRef.current);
+        o.targetTheta = tourPose.theta;
+        o.targetPhi = tourPose.phi;
+        o.desiredTargetX = tourPose.targetX;
+        o.desiredTargetY = tourPose.targetY;
+        o.desiredTargetZ = tourPose.targetZ;
+        o.desiredRadiusScale = tourPose.radiusScale;
+      } else if (!o.isDragging && !o.userInteracted && dtSec > 0) {
         o.targetTheta =
           CAMERA_PRESETS.anterior.theta + Math.sin(sim.simTimeSec * 0.28) * 0.06;
       }
       const damp = computeDampFactor(11, Math.min(60, dtMs));
       o.theta += (o.targetTheta - o.theta) * damp;
       o.phi += (o.targetPhi - o.phi) * damp;
+      o.targetX += (o.desiredTargetX - o.targetX) * damp;
       o.targetY += (o.desiredTargetY - o.targetY) * damp;
+      o.targetZ += (o.desiredTargetZ - o.targetZ) * damp;
       o.radiusScale += (o.desiredRadiusScale - o.radiusScale) * damp;
 
       const baseRadius = lastW < 520 ? 7.85 : 7.45;
       const r = baseRadius * o.radiusScale;
-      cameraTarget.set(0, o.targetY, 0.04);
+      cameraTarget.set(o.targetX, o.targetY, o.targetZ);
       camera.position.set(
         cameraTarget.x + r * Math.sin(o.phi) * Math.sin(o.theta),
         cameraTarget.y + r * Math.cos(o.phi),
@@ -1102,6 +1255,7 @@ export function CardiacTwin3D({
       // then enforce a real setTimeout(130ms) quiet gap so CPU/compositor stay completely unpegged.
       const interactiveBurst =
         burstFramesRemaining > 0 ||
+        tourRef.current.active ||
         simRef.current.defib.state === 'CHARGING' ||
         simRef.current.defib.shockArcIntensity > 0.05;
 
@@ -1126,7 +1280,13 @@ export function CardiacTwin3D({
         return;
       }
 
-      const waitMs = interactiveBurst ? Math.min(80, tierProfile.minFrameIntervalMs) : Math.max(130, tierProfile.minFrameIntervalMs);
+      const tourTransitioning =
+        tourRef.current.active && tourRef.current.stopElapsedSec < 1.1;
+      const waitMs = tourTransitioning
+        ? 36
+        : interactiveBurst
+          ? Math.min(72, tierProfile.minFrameIntervalMs)
+          : Math.max(130, tierProfile.minFrameIntervalMs);
       paceTimerId = window.setTimeout(() => {
         paceTimerId = 0;
         if (shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused()) && !rafId) {
@@ -1298,6 +1458,7 @@ export function CardiacTwin3D({
       domEl.removeEventListener('pointerup', onPointerUp);
       domEl.removeEventListener('pointercancel', onPointerUp);
 
+      detachAudioGuards();
       foley.dispose();
       foleyRef.current = null;
       fenceQueue.dispose(gl);
@@ -1319,11 +1480,16 @@ export function CardiacTwin3D({
   }, []);
 
   useEffect(() => {
+    if (isPaused) {
+      foleyRef.current?.mute();
+      setAudioUnmuted(false);
+    }
     syncLoopRef.current?.();
   }, [isPaused]);
 
   const activeBaseline = RHYTHM_BASELINES[simState.rhythm];
   const activePhaseSpec = CLINICAL_ACTIVITY_PHASES[directorState.phase];
+  const activeTourStop = CARDIAC_TOUR_STOPS[tourState.stopIndex] ?? CARDIAC_TOUR_STOPS[0];
   const defib = simState.defib;
   const activeHotspotMeta = selectedHotspot
     ? ANATOMY_HOTSPOTS.find((item) => item.id === selectedHotspot) ?? null
@@ -1482,21 +1648,67 @@ export function CardiacTwin3D({
             </button>
           </div>
 
+          {/* Wave 19 Compact 4-Stop Guided Cinematic Camera Tour Pill */}
+          <button
+            type="button"
+            data-testid="cardiac-tour-toggle"
+            aria-pressed={tourState.active}
+            onClick={handleToggleGuidedTour}
+            title={
+              tourState.active
+                ? isVi
+                  ? 'Dừng Tham quan Camera 4 điểm'
+                  : 'Stop 4-Stop Guided Camera Tour'
+                : isVi
+                  ? 'Bắt đầu Tham quan Camera 4 điểm'
+                  : 'Start 4-Stop Guided Camera Tour'
+            }
+            aria-label={
+              tourState.active
+                ? isVi
+                  ? 'Dừng tham quan 3D'
+                  : 'Stop guided camera tour'
+                : isVi
+                  ? 'Tham quan 3D 4 điểm'
+                  : 'Start guided camera tour'
+            }
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+              tourState.active
+                ? 'bg-[#0284C7] border-cyan-300 text-white'
+                : darkMode
+                  ? 'bg-[#0F1B31] border-slate-700 text-cyan-200 hover:bg-slate-800'
+                  : 'bg-white border-slate-300 text-[#0369A1] hover:bg-sky-50'
+            }`}
+          >
+            <CompassTourIcon className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {tourState.active
+                ? isVi
+                  ? `Tour ${tourState.stopIndex + 1}/4`
+                  : `Tour ${tourState.stopIndex + 1}/4`
+                : isVi
+                  ? 'Tham quan'
+                  : 'Tour'}
+            </span>
+          </button>
+
+          {/* Compact Opt-In Bilingual ECG Web Audio Pill (Muted by Default) */}
           <button
             type="button"
             data-testid="cardiac-audio-toggle"
+            aria-pressed={audioUnmuted}
             onClick={handleToggleAudioFoley}
             title={
               audioUnmuted
                 ? isVi
-                  ? 'Tắt âm thanh ICU'
-                  : 'Mute ICU Foley'
+                  ? 'Tắt âm thanh điện tim ECG'
+                  : 'Mute ECG Web Audio'
                 : isVi
-                  ? 'Bật âm thanh ICU'
-                  : 'Enable ICU Foley'
+                  ? 'Bật âm thanh điện tim ECG'
+                  : 'Enable ECG Web Audio'
             }
-            aria-label={audioUnmuted ? 'Mute ICU audio foley' : 'Enable ICU audio foley'}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+            aria-label={audioUnmuted ? 'Mute ECG Web Audio' : 'Enable ECG Web Audio'}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
               audioUnmuted
                 ? 'bg-emerald-600 border-emerald-400 text-white'
                 : darkMode
@@ -1505,12 +1717,18 @@ export function CardiacTwin3D({
             }`}
           >
             {audioUnmuted ? (
-              <VolumeOnIcon className="w-3.5 h-3.5" />
+              <VolumeOnIcon className="w-3.5 h-3.5 shrink-0" />
             ) : (
-              <VolumeOffIcon className="w-3.5 h-3.5" />
+              <VolumeOffIcon className="w-3.5 h-3.5 shrink-0" />
             )}
-            <span className="hidden lg:inline">
-              {audioUnmuted ? (isVi ? 'Âm Bật' : 'Foley On') : isVi ? 'Âm Tắt' : 'Muted'}
+            <span>
+              {audioUnmuted
+                ? isVi
+                  ? 'Âm Bật'
+                  : 'Sound On'
+                : isVi
+                  ? 'Âm thanh'
+                  : 'Sound'}
             </span>
           </button>
 
@@ -1605,6 +1823,55 @@ export function CardiacTwin3D({
               T+00:00
             </span>
           </div>
+
+          {/* Wave 19 Active 4-Stop Guided Camera Tour Pill Strip (strictly zero backdrop-filter) */}
+          {tourState.active && (
+            <div
+              data-testid="cardiac-tour-hud"
+              className={`absolute top-2.5 sm:top-[44px] left-2.5 z-10 rounded-lg border px-2.5 py-1.5 flex flex-wrap items-center gap-2 max-w-[calc(100%-20px)] sm:max-w-[54%] ${hudPillSurface}`}
+            >
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-cyan-400 shrink-0">
+                <CompassTourIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>0{activeTourStop.stepNumber}/04</span>
+              </span>
+              <span className="text-[11px] font-bold truncate">
+                {isVi ? activeTourStop.viTitle : activeTourStop.enTitle}
+              </span>
+              <div className="inline-flex items-center gap-1 ml-auto">
+                {CARDIAC_TOUR_STOPS.map((stop, idx) => {
+                  const selected = idx === tourState.stopIndex;
+                  return (
+                    <button
+                      key={stop.id}
+                      type="button"
+                      data-testid={`cardiac-tour-stop-${idx}`}
+                      aria-pressed={selected}
+                      title={isVi ? stop.viTitle : stop.enTitle}
+                      onClick={() => handleSelectTourStop(idx)}
+                      className={`w-5 h-5 rounded font-mono text-[10px] font-bold border transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#0284C7] border-cyan-300 text-white'
+                          : darkMode
+                            ? 'bg-[#0F1B31] border-slate-700 text-slate-300 hover:border-cyan-400'
+                            : 'bg-slate-100 border-slate-300 text-slate-700 hover:border-[#0369A1]'
+                      }`}
+                    >
+                      {stop.stepNumber}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  data-testid="cardiac-tour-stop-close"
+                  onClick={handleToggleGuidedTour}
+                  aria-label={isVi ? 'Dừng tham quan' : 'Stop guided tour'}
+                  className="p-0.5 rounded hover:bg-slate-700/40 cursor-pointer"
+                >
+                  <XIcon className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Top-Right Compact IBL Mode + Conduction Phase + Anatomy Target Pills */}
           <div className="hidden sm:flex absolute top-2.5 right-2.5 flex-col items-end gap-1.5 max-w-[46%]">

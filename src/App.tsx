@@ -1,4 +1,14 @@
-import { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Suspense,
+  lazy,
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { INITIAL_PATIENTS } from './data/patients';
 import type {
   ActiveMedicationOrder,
@@ -11,17 +21,14 @@ import {
   calculateNews2,
   sortPatientsByAcuity,
 } from './engines/triageNews2Engine';
-import { calculateCockcroftGaultCrCl } from './engines/drugInteractionEngine';
+import { calculateCockcroftGaultCrCl } from './engines/renalCalcEngine';
 import { resolveStudioShortcut } from './engines/studioMotion';
 import type { AdmittedPatientPipelineResult } from './engines/admissionEngine';
 import { TRANSLATIONS, type Locale } from './i18n/translations';
 import { WardQueueSidebar } from './components/WardQueueSidebar';
-import { CardiacTwin3D } from './components/CardiacTwin3D';
+import type { RightPanelTab } from './components/CpoeAndFhirPanel';
 import {
-  CpoeAndFhirPanel,
-  type RightPanelTab,
-} from './components/CpoeAndFhirPanel';
-import {
+  BookDocsIcon,
   CheckIcon,
   CodeBracketIcon,
   GlobeIcon,
@@ -38,10 +45,15 @@ import {
   XIcon,
 } from './components/Icons';
 
-// Single unified deferred clinical workbench chunk (loaded on scroll settle or deep EHR action, never at T=0)
+// Wave 19 T=0 Lean Bundle Splitting: heavy 3D stage, CPOE/DDI workbench, deep EHR & Docs load asynchronously
+const loadCardiacTwin3D = () => import('./components/CardiacTwin3D');
+const CardiacTwin3D = lazy(loadCardiacTwin3D);
+const loadCpoeAndFhirPanel = () => import('./components/CpoeAndFhirPanel');
+const CpoeAndFhirPanel = lazy(loadCpoeAndFhirPanel);
 const loadWorkbenchDeep = () => import('./components/WorkbenchDeep');
 const WorkbenchDeep = lazy(loadWorkbenchDeep);
-const ProjectDocsDrawer = lazy(() => import('./components/ProjectDocsDrawer'));
+const loadProjectDocsDrawer = () => import('./components/ProjectDocsDrawer');
+const ProjectDocsDrawer = lazy(loadProjectDocsDrawer);
 
 type MobilePane = 'ward' | 'chart' | 'cpoe';
 
@@ -61,6 +73,8 @@ export function App() {
   const [showAdmissionModal, setShowAdmissionModal] = useState<boolean>(false);
   const [showFhirValidatorModal, setShowFhirValidatorModal] =
     useState<boolean>(false);
+  const [docsOpen, setDocsOpen] = useState<boolean>(false);
+  const docsWasOpenRef = useRef<boolean>(false);
   const [isStagePaused, setIsStagePaused] = useState<boolean>(false);
   const [cameraResetTick, setCameraResetTick] = useState<number>(0);
   const [showShortcutLegend, setShowShortcutLegend] = useState<boolean>(false);
@@ -75,10 +89,33 @@ export function App() {
   const copy = TRANSLATIONS[locale];
   const isVi = locale === 'vi';
 
+  // Immediately silence background WebGL & Web Audio the moment Docs opens (even before lazy chunk finishes)
+  useEffect(() => {
+    if (docsOpen) {
+      docsWasOpenRef.current = true;
+      window.dispatchEvent(
+        new CustomEvent('tvt:pause-bg-webgl', { detail: { paused: true } }),
+      );
+    } else if (docsWasOpenRef.current) {
+      docsWasOpenRef.current = false;
+      window.dispatchEvent(
+        new CustomEvent('tvt:pause-bg-webgl', { detail: { paused: false } }),
+      );
+    }
+  }, [docsOpen]);
+
   // Sync root document dark class cleanly
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  // Idle prefetch ProjectDocsDrawer 900ms post-paint (zero T=0 eager JS cost, instant <16ms open on click)
+  useEffect(() => {
+    const docsPrefetchTimer = window.setTimeout(() => {
+      void loadProjectDocsDrawer();
+    }, 900);
+    return () => window.clearTimeout(docsPrefetchTimer);
+  }, []);
 
   // Idle prefetch 1800ms post-paint (zero T=0 chunk increase) + 280ms post-scroll settle inside startTransition
   useEffect(() => {
@@ -160,11 +197,18 @@ export function App() {
     ],
   );
 
+  // Deferred values keep heavy secondary CPOE / FHIR / 72h Lab panels stutter-free during rapid interaction
+  const deferredPatient = useDeferredValue(activePatient);
+  const deferredNews2 = useDeferredValue(activeNews2);
+  const deferredRenal = useDeferredValue(activeRenal);
+
   const updateActivePatient = useCallback(
     (updater: (patient: PatientRecord) => PatientRecord) => {
-      setPatients((prev) =>
-        prev.map((p) => (p.id === activePatient.id ? updater(p) : p)),
-      );
+      startTransition(() => {
+        setPatients((prev) =>
+          prev.map((p) => (p.id === activePatient.id ? updater(p) : p)),
+        );
+      });
     },
     [activePatient.id],
   );
@@ -186,17 +230,19 @@ export function App() {
   const handleResetVitals = useCallback(() => {
     const baseline = INITIAL_PATIENTS.find((p) => p.id === activePatient.id);
     if (!baseline) return;
-    setPatients((prev) =>
-      prev.map((p) =>
-        p.id === activePatient.id
-          ? {
-              ...p,
-              vitals: baseline.vitals,
-              rhythmPreset: baseline.rhythmPreset,
-            }
-          : p,
-      ),
-    );
+    startTransition(() => {
+      setPatients((prev) =>
+        prev.map((p) =>
+          p.id === activePatient.id
+            ? {
+                ...p,
+                vitals: baseline.vitals,
+                rhythmPreset: baseline.rhythmPreset,
+              }
+            : p,
+        ),
+      );
+    });
   }, [activePatient.id]);
 
   const handleToggleLighting = useCallback(() => {
@@ -204,30 +250,40 @@ export function App() {
   }, []);
 
   const handleOpenAdmission = useCallback(() => {
-    setDeepMounted(true);
-    setShowAdmissionModal(true);
+    startTransition(() => {
+      setDeepMounted(true);
+      setShowAdmissionModal(true);
+    });
   }, []);
 
   const handleOpenFhirValidator = useCallback(() => {
-    setDeepMounted(true);
-    setShowFhirValidatorModal(true);
+    startTransition(() => {
+      setDeepMounted(true);
+      setShowFhirValidatorModal(true);
+    });
   }, []);
 
   const handleOpenRxModal = useCallback(() => {
-    setDeepMounted(true);
-    setShowRxModal(true);
+    startTransition(() => {
+      setDeepMounted(true);
+      setShowRxModal(true);
+    });
   }, []);
 
   const handleRightTabChange = useCallback((tab: RightPanelTab) => {
-    if (tab === 'fhir') {
-      setDeepMounted(true);
-    }
-    setRightTab(tab);
+    startTransition(() => {
+      if (tab === 'fhir') {
+        setDeepMounted(true);
+      }
+      setRightTab(tab);
+    });
   }, []);
 
   const handleOpenDeepWorkbench = useCallback(() => {
-    setDeepMounted(true);
-    setRightTab('fhir');
+    startTransition(() => {
+      setDeepMounted(true);
+      setRightTab('fhir');
+    });
   }, []);
 
   useEffect(() => {
@@ -277,6 +333,7 @@ export function App() {
           setShowAdmissionModal(false);
           setShowFhirValidatorModal(false);
           setShowRxModal(false);
+          setDocsOpen(false);
           break;
       }
     };
@@ -312,27 +369,33 @@ export function App() {
   );
 
   const handleAdmitPatient = useCallback((result: AdmittedPatientPipelineResult) => {
-    setPatients((prev) => [result.patient, ...prev]);
-    setSelectedPatientId(result.patient.id);
-    setMobilePane('chart');
-    setAdmissionNotice({
-      patientName: result.patient.fullName,
-      mrn: result.patient.mrn,
-      news2Score: result.news2.totalScore,
-      crCl: result.renal.creatinineClearanceMlMin,
-      resourceCount: result.fhirBundle.entry.length,
+    startTransition(() => {
+      setPatients((prev) => [result.patient, ...prev]);
+      setSelectedPatientId(result.patient.id);
+      setMobilePane('chart');
+      setAdmissionNotice({
+        patientName: result.patient.fullName,
+        mrn: result.patient.mrn,
+        news2Score: result.news2.totalScore,
+        crCl: result.renal.creatinineClearanceMlMin,
+        resourceCount: result.fhirBundle.entry.length,
+      });
     });
   }, []);
 
   const handleSelectPatient = useCallback((id: string) => {
-    setSelectedPatientId(id);
-    setMobilePane('chart');
+    startTransition(() => {
+      setSelectedPatientId(id);
+      setMobilePane('chart');
+    });
   }, []);
 
   const handleJumpToFhir = useCallback(() => {
-    setDeepMounted(true);
-    setRightTab('fhir');
-    setMobilePane('cpoe');
+    startTransition(() => {
+      setDeepMounted(true);
+      setRightTab('fhir');
+      setMobilePane('cpoe');
+    });
   }, []);
 
   return (
@@ -405,9 +468,29 @@ export function App() {
               <span className="hidden sm:inline">{copy.printRx}</span>
             </button>
 
-            <Suspense fallback={null}>
-              <ProjectDocsDrawer darkMode={darkMode} locale={locale} />
-            </Suspense>
+            <button
+              type="button"
+              data-testid="project-docs-launcher"
+              onMouseEnter={() => {
+                void loadProjectDocsDrawer();
+              }}
+              onFocus={() => {
+                void loadProjectDocsDrawer();
+              }}
+              onClick={() => setDocsOpen(true)}
+              aria-label={
+                isVi ? 'Mở Tài Liệu Dự Án & Kiến Trúc' : 'Open Project Documentation and Tech Dossier'
+              }
+              title={isVi ? 'Tài Liệu Dự Án (4 hồ sơ kỹ thuật)' : 'Docs & Tech Dossier (4 Markdown docs)'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                darkMode
+                  ? 'border-cyan-700/80 bg-cyan-950/75 text-cyan-200 hover:bg-cyan-900/80'
+                  : 'border-sky-300 bg-sky-50 text-[#0369A1] hover:bg-sky-100'
+              }`}
+            >
+              <BookDocsIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">{isVi ? 'Tài Liệu' : 'Docs & Tech'}</span>
+            </button>
 
             <button
               type="button"
@@ -589,16 +672,61 @@ export function App() {
               mobilePane === 'chart' ? 'flex' : 'hidden'
             } xl:flex flex-col gap-3 min-w-0`}
           >
-            <CardiacTwin3D
-              patient={activePatient}
-              darkMode={darkMode}
-              onToggleLighting={handleToggleLighting}
-              isPaused={isStagePaused}
-              onTogglePause={() => setIsStagePaused((p) => !p)}
-              onOpenDeepWorkbench={handleOpenDeepWorkbench}
-              resetSignal={cameraResetTick}
-              locale={locale}
-            />
+            <Suspense
+              fallback={
+                <section
+                  aria-label={
+                    isVi
+                      ? 'Đang khởi tạo Phòng mổ Tim mạch 3D'
+                      : 'Initializing 3D Surgical Cardiology Theater'
+                  }
+                  className={`rounded-xl border overflow-hidden ${
+                    darkMode
+                      ? 'bg-[#091222] border-slate-800 text-slate-200'
+                      : 'bg-white border-slate-200 text-[#0F172A]'
+                  }`}
+                >
+                  <div
+                    className={`h-11 px-3 border-b flex items-center justify-between font-mono text-xs ${
+                      darkMode
+                        ? 'bg-[#070E1B] border-slate-800 text-cyan-300'
+                        : 'bg-[#F1F6FB] border-slate-200 text-[#0369A1]'
+                    }`}
+                  >
+                    <span>
+                      {isVi
+                        ? 'Mô hình Tim Đập 3D · Đang tải WebGL2...'
+                        : '3D Surgical Cardiology Theater · Streaming WebGL2...'}
+                    </span>
+                  </div>
+                  <div
+                    className={`w-full h-[360px] sm:h-[588px] xl:h-[596px] flex items-center justify-center font-mono text-xs ${
+                      darkMode ? 'bg-[#070E1B] text-cyan-300/80' : 'bg-[#E6EFF7] text-[#0369A1]'
+                    }`}
+                  >
+                    {isVi
+                      ? 'Đang khởi tạo Mô hình Tim 3D & Ê-kíp Hồi sức...'
+                      : 'Booting 3D Cardiac Twin & Surgical Care Team...'}
+                  </div>
+                  <div
+                    className={`h-[82px] border-t ${
+                      darkMode ? 'bg-[#070E1B] border-slate-800' : 'bg-[#F1F6FB] border-slate-200'
+                    }`}
+                  />
+                </section>
+              }
+            >
+              <CardiacTwin3D
+                patient={activePatient}
+                darkMode={darkMode}
+                onToggleLighting={handleToggleLighting}
+                isPaused={isStagePaused}
+                onTogglePause={() => setIsStagePaused((p) => !p)}
+                onOpenDeepWorkbench={handleOpenDeepWorkbench}
+                resetSignal={cameraResetTick}
+                locale={locale}
+              />
+            </Suspense>
 
             {/* Below-the-Fold Clinical Telemetry, Sepsis-3 & 72h Labs (Deferred until scroll settle or click) */}
             {deepMounted ? (
@@ -619,9 +747,9 @@ export function App() {
               >
                 <WorkbenchDeep
                   mode="below-fold"
-                  patient={activePatient}
-                  news2={activeNews2}
-                  renal={activeRenal}
+                  patient={deferredPatient}
+                  news2={deferredNews2}
+                  renal={deferredRenal}
                   copy={copy}
                   darkMode={darkMode}
                   isStagePaused={isStagePaused}
@@ -758,39 +886,53 @@ export function App() {
               mobilePane === 'cpoe' ? 'block' : 'hidden'
             } xl:block xl:sticky xl:top-[58px] xl:max-h-[calc(100vh-70px)] xl:flex xl:flex-col`}
           >
-            <CpoeAndFhirPanel
-              patient={activePatient}
-              news2={activeNews2}
-              renal={activeRenal}
-              onAddMedication={handleAddMedication}
-              onRemoveMedication={handleRemoveMedication}
-              activeTab={rightTab}
-              onTabChange={handleRightTabChange}
-              fhirSlot={
-                deepMounted && rightTab === 'fhir' ? (
-                  <Suspense
-                    fallback={
-                      <div className="p-6 text-center font-mono text-xs text-slate-400">
-                        Loading HL7 FHIR R4 Bundle Inspector...
-                      </div>
-                    }
-                  >
-                    <WorkbenchDeep
-                      mode="fhir-tab"
-                      patient={activePatient}
-                      news2={activeNews2}
-                      renal={activeRenal}
-                      onOpenFhirValidator={handleOpenFhirValidator}
-                      copy={copy}
-                      darkMode={darkMode}
-                    />
-                  </Suspense>
-                ) : undefined
+            <Suspense
+              fallback={
+                <aside
+                  className={`rounded-xl border min-h-[580px] p-4 flex items-center justify-center font-mono text-xs ${
+                    darkMode
+                      ? 'bg-[#091222] border-slate-800 text-cyan-300/80'
+                      : 'bg-white border-slate-200 text-[#0369A1]'
+                  }`}
+                >
+                  {isVi ? 'Đang tải Hệ thống CPOE & FHIR R4...' : 'Loading CPOE Safety Guard & FHIR R4...'}
+                </aside>
               }
-              copy={copy}
-              darkMode={darkMode}
-              locale={locale}
-            />
+            >
+              <CpoeAndFhirPanel
+                patient={deferredPatient}
+                news2={deferredNews2}
+                renal={deferredRenal}
+                onAddMedication={handleAddMedication}
+                onRemoveMedication={handleRemoveMedication}
+                activeTab={rightTab}
+                onTabChange={handleRightTabChange}
+                fhirSlot={
+                  deepMounted && rightTab === 'fhir' ? (
+                    <Suspense
+                      fallback={
+                        <div className="p-6 text-center font-mono text-xs text-slate-400">
+                          Loading HL7 FHIR R4 Bundle Inspector...
+                        </div>
+                      }
+                    >
+                      <WorkbenchDeep
+                        mode="fhir-tab"
+                        patient={deferredPatient}
+                        news2={deferredNews2}
+                        renal={deferredRenal}
+                        onOpenFhirValidator={handleOpenFhirValidator}
+                        copy={copy}
+                        darkMode={darkMode}
+                      />
+                    </Suspense>
+                  ) : undefined
+                }
+                copy={copy}
+                darkMode={darkMode}
+                locale={locale}
+              />
+            </Suspense>
           </div>
         </div>
       </main>
@@ -888,15 +1030,28 @@ export function App() {
         </aside>
       )}
 
+      {/* Lazy-Mounted Engineering Documentation Dossier (never fetched at T=0 until click/hover) */}
+      {docsOpen && (
+        <Suspense fallback={null}>
+          <ProjectDocsDrawer
+            darkMode={darkMode}
+            locale={locale}
+            controlledOpen={docsOpen}
+            onControlledClose={() => setDocsOpen(false)}
+            hideLauncher
+          />
+        </Suspense>
+      )}
+
       {/* Deferred Clinical Modals (bundled inside single workbench-deep chunk) */}
       {deepMounted &&
         (showAdmissionModal || showFhirValidatorModal || showRxModal) && (
           <Suspense fallback={null}>
             <WorkbenchDeep
               mode="modals-only"
-              patient={activePatient}
-              news2={activeNews2}
-              renal={activeRenal}
+              patient={deferredPatient}
+              news2={deferredNews2}
+              renal={deferredRenal}
               copy={copy}
               darkMode={darkMode}
               showAdmissionModal={showAdmissionModal}
