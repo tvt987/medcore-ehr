@@ -41,6 +41,7 @@ import {
 // Single unified deferred clinical workbench chunk (loaded on scroll settle or deep EHR action, never at T=0)
 const loadWorkbenchDeep = () => import('./components/WorkbenchDeep');
 const WorkbenchDeep = lazy(loadWorkbenchDeep);
+const ProjectDocsDrawer = lazy(() => import('./components/ProjectDocsDrawer'));
 
 type MobilePane = 'ward' | 'chart' | 'cpoe';
 
@@ -403,6 +404,10 @@ export function App() {
               <PrinterIcon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{copy.printRx}</span>
             </button>
+
+            <Suspense fallback={null}>
+              <ProjectDocsDrawer darkMode={darkMode} locale={locale} />
+            </Suspense>
 
             <button
               type="button"
