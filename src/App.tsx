@@ -595,12 +595,12 @@ export function App() {
               locale={locale}
             />
 
-            {/* Below-the-Fold Clinical Telemetry, Sepsis-3 & 72h Labs (Deferred until scroll or click) */}
+            {/* Below-the-Fold Clinical Telemetry, Sepsis-3 & 72h Labs (Deferred until scroll settle or click) */}
             {deepMounted ? (
               <Suspense
                 fallback={
                   <div
-                    className={`rounded-xl border min-h-[420px] p-5 flex items-center justify-center font-mono text-xs ${
+                    className={`rounded-xl border min-h-[520px] p-5 flex items-center justify-center font-mono text-xs ${
                       darkMode
                         ? 'bg-[#0B1528] border-slate-800 text-cyan-300'
                         : 'bg-white border-slate-200 text-[#0369A1]'
