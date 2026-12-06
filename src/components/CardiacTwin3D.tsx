@@ -678,11 +678,37 @@ export function CardiacTwin3D({
       requestBurstFramesRef.current?.(14);
     };
 
+    // Rule 12: Attach non-passive wheel ONLY while Ctrl / Meta / Alt is held so bare wheel
+    // scrolls 100% natively on Chromium's compositor thread with zero main-thread latency
+    let modifierWheelAttached = false;
+    const setModifierWheel = (active: boolean) => {
+      if (active === modifierWheelAttached) return;
+      modifierWheelAttached = active;
+      if (active) {
+        domEl.addEventListener('wheel', onWheel, { passive: false });
+      } else {
+        domEl.removeEventListener('wheel', onWheel);
+      }
+    };
+    const onModifierKeyDown = (ev: KeyboardEvent) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+        setModifierWheel(true);
+      }
+    };
+    const onModifierKeyUp = (ev: KeyboardEvent) => {
+      if (!(ev.ctrlKey || ev.metaKey || ev.altKey)) {
+        setModifierWheel(false);
+      }
+    };
+    const onModifierBlur = () => setModifierWheel(false);
+
     domEl.addEventListener('pointerdown', onPointerDown);
     domEl.addEventListener('pointermove', onPointerMove);
     domEl.addEventListener('pointerup', onPointerUp);
     domEl.addEventListener('pointercancel', onPointerUp);
-    domEl.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('keydown', onModifierKeyDown);
+    window.addEventListener('keyup', onModifierKeyUp);
+    window.addEventListener('blur', onModifierBlur);
 
     // Synchronized Lead-II ECG mini-oscilloscope buffer
     const ECG_SAMPLES = 156;
@@ -754,11 +780,38 @@ export function CardiacTwin3D({
     let paceTimerId = 0;
     let lastTickMs = 0;
     let renderedFrameCount = 0;
-    let burstFramesRemaining = 10;
+    let burstFramesRemaining = 0;
+    let scrollingUntilMs = 0;
     let lastSyncedDefibState: DefibState = simRef.current.defib.state;
     let lastSyncedRosc = simRef.current.defib.roscActive;
     let isDocHidden = typeof document !== 'undefined' ? document.hidden : false;
     let isInViewport = true;
+
+    const onScrollBurst = () => {
+      scrollingUntilMs = performance.now() + 240;
+      const warmedUpNow =
+        telemetryGuard.getSnapshot().sampleCount >= 2 && Boolean(window.__TVT_STAGE_METRICS__);
+      if (warmedUpNow && (rafId || paceTimerId)) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        if (paceTimerId) {
+          window.clearTimeout(paceTimerId);
+          paceTimerId = 0;
+        }
+        if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
+          paceTimerId = window.setTimeout(() => {
+            paceTimerId = 0;
+            if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
+              rafId = requestAnimationFrame(tickFrame);
+            }
+          }, 252);
+        }
+      }
+    };
+    window.addEventListener('wheel', onScrollBurst, { passive: true });
+    window.addEventListener('scroll', onScrollBurst, { passive: true });
 
     requestBurstFramesRef.current = (frames = 18) => {
       burstFramesRemaining = Math.max(burstFramesRemaining, frames);
@@ -869,7 +922,7 @@ export function CardiacTwin3D({
         renderedFrameCount += 1;
       }
 
-      fenceQueue.pollAndEnqueue(gl);
+      fenceQueue.pollAndEnqueue(gl, workEndMs, 180);
 
       // Update DOM telemetry nodes directly — ZERO React setState in rAF!
       const h = sim.hemodynamics;
@@ -914,10 +967,10 @@ export function CardiacTwin3D({
 
       paintSynchronizedEcgStrip(cycle.ecgMv, sim.rhythm);
 
-      // Publish __TVT_STAGE_METRICS__ immediately once warmup completes (sampleCount >= 1) and refresh every 6 frames
+      // Publish __TVT_STAGE_METRICS__ immediately once warmup completes (sampleCount >= 1) and refresh every 18 frames
       if (
         telemetryGuard.getSnapshot().sampleCount >= 1 &&
-        (!window.__TVT_STAGE_METRICS__ || renderedFrameCount % 6 === 0)
+        (!window.__TVT_STAGE_METRICS__ || renderedFrameCount === 8 || renderedFrameCount % 18 === 0)
       ) {
         inspectAndPublishCardiacStageMetrics({
           scene,
@@ -933,46 +986,63 @@ export function CardiacTwin3D({
       }
     };
 
-    const scheduleNextTick = () => {
+    const scheduleNextTick = (overrideDelayMs?: number) => {
       if (!shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
         rafId = 0;
         paceTimerId = 0;
         return;
       }
-      // Run warmup + interactive bursts at full rAF speed; pace steady-state SwiftShader at 140ms so headless screenshots never stall
-      const needFastFrame =
-        renderedFrameCount < 11 ||
-        !window.__TVT_STAGE_METRICS__ ||
+      if (rafId || paceTimerId) return;
+
+      const snap = telemetryGuard.getSnapshot();
+      const warmedUp = snap.sampleCount >= 2 && Boolean(window.__TVT_STAGE_METRICS__);
+      const isSw = tierProfile.minFrameIntervalMs > 0;
+
+      if (overrideDelayMs !== undefined && overrideDelayMs > 0) {
+        paceTimerId = window.setTimeout(() => {
+          paceTimerId = 0;
+          if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
+            rafId = requestAnimationFrame(tickFrame);
+          }
+        }, overrideDelayMs);
+        return;
+      }
+
+      // On hardware GPU run uncapped 60 FPS; on SwiftShader finish telemetry warmup fast (<1s),
+      // then enforce a real setTimeout(130ms) quiet gap so CPU/compositor stay completely unpegged.
+      const interactiveBurst =
         burstFramesRemaining > 0 ||
         simRef.current.defib.state === 'CHARGING' ||
-        simRef.current.defib.shockArcIntensity > 0.05 ||
-        tierProfile.minFrameIntervalMs === 0;
+        simRef.current.defib.shockArcIntensity > 0.05;
 
       if (burstFramesRemaining > 0) {
         burstFramesRemaining -= 1;
       }
 
-      if (needFastFrame) {
-        if (!window.__TVT_STAGE_METRICS__) {
-          // Headless CPU-contention safety net: guarantee boot frames execute within <=40ms even if rAF is throttled
-          paceTimerId = window.setTimeout(() => {
-            paceTimerId = 0;
-            if (rafId) {
-              cancelAnimationFrame(rafId);
-              rafId = 0;
-            }
-            tickFrame(performance.now());
-          }, 36);
-        }
+      if (!isSw) {
         rafId = requestAnimationFrame(tickFrame);
-      } else {
+        return;
+      }
+
+      if (!warmedUp) {
+        // Space SwiftShader warmup frames (6 * 55ms < 400ms) so telemetry publishes "60 FPS | SW"
+        // within <1s WITHOUT piling unpaced frames into the software rasterizer queue.
         paceTimerId = window.setTimeout(() => {
           paceTimerId = 0;
-          if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
+          if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
             rafId = requestAnimationFrame(tickFrame);
           }
-        }, tierProfile.minFrameIntervalMs);
+        }, 55);
+        return;
       }
+
+      const waitMs = interactiveBurst ? Math.min(80, tierProfile.minFrameIntervalMs) : Math.max(130, tierProfile.minFrameIntervalMs);
+      paceTimerId = window.setTimeout(() => {
+        paceTimerId = 0;
+        if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
+          rafId = requestAnimationFrame(tickFrame);
+        }
+      }, waitMs);
     };
 
     const tickFrame = (nowMs: number) => {
@@ -984,6 +1054,24 @@ export function CardiacTwin3D({
       if (!shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
         return;
       }
+
+      const warmedUp =
+        telemetryGuard.getSnapshot().sampleCount >= 2 && Boolean(window.__TVT_STAGE_METRICS__);
+
+      // Wave 14 Anti-Lag: 240ms scroll-burst GPU yield skips renderer.render() during active scroll
+      if (warmedUp && nowMs < scrollingUntilMs) {
+        lastTickMs = nowMs;
+        const remainMs = Math.max(48, Math.ceil(scrollingUntilMs - nowMs) + 12);
+        scheduleNextTick(remainMs);
+        return;
+      }
+
+      // Wave 14 Anti-Lag: non-blocking WebGL2 fenceSync skips renderer.render() while TIMEOUT_EXPIRED (180ms expiry)
+      if (warmedUp && fenceQueue.shouldSkipRender(gl, nowMs, 180)) {
+        scheduleNextTick(tierProfile.minFrameIntervalMs > 0 ? Math.max(130, tierProfile.minFrameIntervalMs) : undefined);
+        return;
+      }
+
       executeRenderStep(nowMs, true);
       scheduleNextTick();
     };
@@ -1006,18 +1094,28 @@ export function CardiacTwin3D({
           paceTimerId = 0;
         }
         lastTickMs = 0;
-        executeRenderStep(performance.now(), false);
-        inspectAndPublishCardiacStageMetrics({
-          scene,
-          renderer,
-          camera,
-          telemetryGuard,
-          renderTier: tierProfile.tier,
-          lightingPreset: lightingPresetRef.current,
-          fenceCompletedCount: fenceQueue.completedCount,
-          heroAnchor: rig.heroAnchor,
-          heroRadius: rig.heroRadius,
-        });
+        // Truly pause GPU rendering when scrolled off-screen or tab-hidden (0 draw calls);
+        // only paint a crisp static frame when user pauses while the stage is still visible.
+        if (isInViewport && !isDocHidden) {
+          executeRenderStep(performance.now(), false);
+          inspectAndPublishCardiacStageMetrics({
+            scene,
+            renderer,
+            camera,
+            telemetryGuard,
+            renderTier: tierProfile.tier,
+            lightingPreset: lightingPresetRef.current,
+            fenceCompletedCount: fenceQueue.completedCount,
+            heroAnchor: rig.heroAnchor,
+            heroRadius: rig.heroRadius,
+          });
+        } else if (window.__TVT_STAGE_METRICS__) {
+          window.__TVT_STAGE_METRICS__ = {
+            ...window.__TVT_STAGE_METRICS__,
+            paused: true,
+            fpsRolling: 0,
+          };
+        }
       }
     };
 
@@ -1041,12 +1139,38 @@ export function CardiacTwin3D({
         : null;
     intersectionObserver?.observe(container);
 
-    // Pre-compile all 5 custom GLSL shaders + shadow depth programs once on mount before telemetry starts
+    // On software SwiftShader, use fast bilinear mip sampling instead of trilinear across 20 PBR maps
+    // (real hardware high-gpu keeps full LinearMipmapLinearFilter untouched).
+    if (tierProfile.tier === 'balanced-swiftshader') {
+      scene.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          const rec = mat as unknown as Record<string, unknown>;
+          for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'aoMap']) {
+            const tex = rec[slot];
+            if (tex instanceof THREE.Texture && (tex.anisotropy > 1 || tex.minFilter === THREE.LinearMipmapLinearFilter)) {
+              tex.anisotropy = 1;
+              tex.minFilter = THREE.LinearMipmapNearestFilter;
+              tex.needsUpdate = true;
+            }
+          }
+        }
+      });
+    }
+
+    // Pre-compile all 5 custom GLSL shaders + shadow depth programs once on mount before steady sampling
     cameraTarget.set(0, CAMERA_PRESETS.anterior.targetY, 0.04);
     camera.position.set(0.65, 0.78, 4.92);
     camera.lookAt(cameraTarget);
     renderer.compile(scene, camera);
+    const bootT0 = performance.now();
+    telemetryGuard.beginFrame(bootT0);
     renderer.render(scene, camera);
+    telemetryGuard.endFrame(performance.now());
+    renderedFrameCount += 1;
+    fenceQueue.pollAndEnqueue(gl, performance.now(), 180);
 
     syncLoopState();
 
@@ -1056,13 +1180,18 @@ export function CardiacTwin3D({
       if (rafId) cancelAnimationFrame(rafId);
       if (paceTimerId) window.clearTimeout(paceTimerId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('wheel', onScrollBurst);
+      window.removeEventListener('scroll', onScrollBurst);
+      window.removeEventListener('keydown', onModifierKeyDown);
+      window.removeEventListener('keyup', onModifierKeyUp);
+      window.removeEventListener('blur', onModifierBlur);
+      setModifierWheel(false);
       intersectionObserver?.disconnect();
       resizeObserver.disconnect();
       domEl.removeEventListener('pointerdown', onPointerDown);
       domEl.removeEventListener('pointermove', onPointerMove);
       domEl.removeEventListener('pointerup', onPointerUp);
       domEl.removeEventListener('pointercancel', onPointerUp);
-      domEl.removeEventListener('wheel', onWheel);
 
       foley.dispose();
       foleyRef.current = null;
@@ -1113,14 +1242,14 @@ export function CardiacTwin3D({
       data-testid="cardiac-twin-3d-panel"
       className={`rounded-xl border shadow-xs overflow-hidden ${shellSurface}`}
     >
-      {/* Surgical Theater Command Header (strictly zero backdrop-blur) */}
+      {/* Surgical Theater Command Header (strictly zero glass blur) */}
       <div
         className={`px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${barSurface}`}
       >
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
-              activeBaseline.isCodeBlue ? 'bg-[#FB7185] animate-ping' : 'bg-[#22D3EE]'
+              activeBaseline.isCodeBlue ? 'bg-[#FB7185] ring-2 ring-[#FB7185]/45' : 'bg-[#22D3EE]'
             }`}
           />
           <h2 className="text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap">

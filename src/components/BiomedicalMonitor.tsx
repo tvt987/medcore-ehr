@@ -440,10 +440,26 @@ export function BiomedicalMonitor({
     };
 
     let paceTimerId = 0;
+    let scrollingUntilMs = 0;
+    const onScrollBurst = () => {
+      scrollingUntilMs = performance.now() + 240;
+    };
+    window.addEventListener('wheel', onScrollBurst, { passive: true });
+    window.addEventListener('scroll', onScrollBurst, { passive: true });
 
     const renderFrame = (nowMs: number) => {
       rafId = 0;
       if (!shouldRunRafLoop(isDocHidden, isVisibleInViewport, configRef.current.isPaused)) {
+        return;
+      }
+      if (nowMs < scrollingUntilMs) {
+        lastFrameMs = nowMs;
+        paceTimerId = window.setTimeout(() => {
+          paceTimerId = 0;
+          if (shouldRunRafLoop(isDocHidden, isVisibleInViewport, configRef.current.isPaused)) {
+            rafId = requestAnimationFrame(renderFrame);
+          }
+        }, Math.max(48, Math.ceil(scrollingUntilMs - nowMs) + 12));
         return;
       }
       paintFrame(nowMs, true);
@@ -452,7 +468,7 @@ export function BiomedicalMonitor({
         if (shouldRunRafLoop(isDocHidden, isVisibleInViewport, configRef.current.isPaused)) {
           rafId = requestAnimationFrame(renderFrame);
         }
-      }, 42);
+      }, 66);
     };
 
     const syncLoopState = () => {
@@ -471,7 +487,9 @@ export function BiomedicalMonitor({
           paceTimerId = 0;
         }
         lastFrameMs = 0;
-        paintFrame(performance.now(), false);
+        if (isVisibleInViewport && !isDocHidden) {
+          paintFrame(performance.now(), false);
+        }
       }
     };
 
@@ -503,6 +521,8 @@ export function BiomedicalMonitor({
       cancelAnimationFrame(rafId);
       if (paceTimerId) window.clearTimeout(paceTimerId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('wheel', onScrollBurst);
+      window.removeEventListener('scroll', onScrollBurst);
       intersectionObserver?.disconnect();
       reducedMotionQuery?.removeEventListener?.('change', onReducedMotionChange);
       resizeObserver.disconnect();

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, startTransition, useCallback, useEffect, useMemo, useState } from 'react';
 import { INITIAL_PATIENTS } from './data/patients';
 import type {
   ActiveMedicationOrder,
@@ -38,8 +38,9 @@ import {
   XIcon,
 } from './components/Icons';
 
-// Single unified deferred clinical workbench chunk (loaded on scroll or deep EHR action, never at T=0)
-const WorkbenchDeep = lazy(() => import('./components/WorkbenchDeep'));
+// Single unified deferred clinical workbench chunk (loaded on scroll settle or deep EHR action, never at T=0)
+const loadWorkbenchDeep = () => import('./components/WorkbenchDeep');
+const WorkbenchDeep = lazy(loadWorkbenchDeep);
 
 type MobilePane = 'ward' | 'chart' | 'cpoe';
 
@@ -78,16 +79,51 @@ export function App() {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
 
-  // Progressive below-the-fold mount on native window scroll (zero scroll-trap, zero T=0 chunk bloat)
+  // Idle prefetch 1800ms post-paint (zero T=0 chunk increase) + 280ms post-scroll settle inside startTransition
   useEffect(() => {
     if (deepMounted) return;
-    const onScroll = () => {
-      if (window.scrollY > 28) {
-        setDeepMounted(true);
+    let idleId: number | null = null;
+    const prefetchTimer = window.setTimeout(() => {
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(() => {
+          void loadWorkbenchDeep();
+        }, { timeout: 1200 });
+      } else {
+        void loadWorkbenchDeep();
       }
+    }, 1800);
+
+    let settleTimer: number | null = null;
+    const scheduleSettleMount = () => {
+      if (window.scrollY <= 28) return;
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+      }
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        startTransition(() => {
+          setDeepMounted(true);
+        });
+      }, 280);
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+
+    window.addEventListener('scroll', scheduleSettleMount, { passive: true });
+    window.addEventListener('wheel', scheduleSettleMount, { passive: true });
+    return () => {
+      window.clearTimeout(prefetchTimer);
+      if (idleId !== null) {
+        const win = window as Window & { cancelIdleCallback?: (id: number) => void };
+        win.cancelIdleCallback?.(idleId);
+      }
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+      }
+      window.removeEventListener('scroll', scheduleSettleMount);
+      window.removeEventListener('wheel', scheduleSettleMount);
+    };
   }, [deepMounted]);
 
   const rankedPatients = useMemo(
@@ -306,7 +342,7 @@ export function App() {
           : 'bg-[#F3F7FB] text-[#0F172A]'
       }`}
     >
-      {/* Top Clinical Workstation Navigation Bar (48px, strictly 0 backdrop-blur) */}
+      {/* Top Clinical Workstation Navigation Bar (48px, strictly 0 glass blur) */}
       <header
         className={`no-print sticky top-0 z-30 border-b ${
           darkMode
@@ -774,7 +810,7 @@ export function App() {
         </div>
       </footer>
 
-      {/* Studio Keyboard Shortcuts Legend (strictly 0 backdrop-blur) */}
+      {/* Studio Keyboard Shortcuts Legend (strictly 0 glass blur) */}
       {showShortcutLegend && (
         <aside
           role="dialog"

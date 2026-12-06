@@ -444,6 +444,7 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
   // ── 2. Continuous Sculpted Biventricular Myocardium Manifold (~6,336 tris) ──
   const ventricleGeo = registry.track(new THREE.SphereGeometry(1, 66, 48));
   const posAttr = ventricleGeo.attributes.position as THREE.BufferAttribute;
+  posAttr.setUsage(THREE.DynamicDrawUsage);
   const vertexCount = posAttr.count;
   const ventricleBasePositions = new Float32Array(vertexCount * 3);
   const ventricleApexWeights = new Float32Array(vertexCount);
@@ -1171,6 +1172,8 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
   };
 
   // ── 11. Zero-Allocation Frame Update (0 PointLights, 0 Geometry Rebuilds!) ──
+  let lastDeformedSystole = Number.NaN;
+  let lastDeformedQuiver = Number.NaN;
   const updateFrame: CardiacSceneRig['updateFrame'] = ({
     cycle,
     rhythm,
@@ -1188,40 +1191,51 @@ export function buildCardiacSceneRig(): CardiacSceneRig {
     const quiver = cycle.fibrillationQuiver;
 
     // A. Real-Time Biventricular Systolic Contraction, Apical Torsion & V-Fib Quiver
-    const pos = ventricleGeo.attributes.position as THREE.BufferAttribute;
-    const arr = pos.array as Float32Array;
+    // Skip redundant vertex re-uploads during quiescent diastole plateaus
+    const needsVertexUpdate =
+      Number.isNaN(lastDeformedSystole) ||
+      quiver > 0.04 ||
+      lastDeformedQuiver > 0.04 ||
+      Math.abs(systole - lastDeformedSystole) >= 0.0008;
 
-    for (let i = 0; i < vertexCount; i++) {
-      const i3 = i * 3;
-      const bx = ventricleBasePositions[i3];
-      const by = ventricleBasePositions[i3 + 1];
-      const bz = ventricleBasePositions[i3 + 2];
-      const apexW = ventricleApexWeights[i];
-      const sqW = ventricleSqueezeWeights[i];
+    if (needsVertexUpdate) {
+      lastDeformedSystole = systole;
+      lastDeformedQuiver = quiver;
+      const pos = ventricleGeo.attributes.position as THREE.BufferAttribute;
+      const arr = pos.array as Float32Array;
 
-      const radialScale = 1 - 0.115 * systole * sqW;
-      const twistAngle = 0.125 * systole * apexW;
-      const cosT = Math.cos(twistAngle);
-      const sinT = Math.sin(twistAngle);
+      for (let i = 0; i < vertexCount; i++) {
+        const i3 = i * 3;
+        const bx = ventricleBasePositions[i3];
+        const by = ventricleBasePositions[i3 + 1];
+        const bz = ventricleBasePositions[i3 + 2];
+        const apexW = ventricleApexWeights[i];
+        const sqW = ventricleSqueezeWeights[i];
 
-      let nx = (bx * cosT - bz * sinT) * radialScale;
-      let nz = (bx * sinT + bz * cosT) * radialScale;
-      let ny = by + 0.068 * systole * apexW;
+        const radialScale = 1 - 0.115 * systole * sqW;
+        const twistAngle = 0.125 * systole * apexW;
+        const cosT = Math.cos(twistAngle);
+        const sinT = Math.sin(twistAngle);
 
-      if (quiver > 0.04) {
-        const w1 = Math.sin(bx * 8.4 + timeSec * 28.0) * Math.cos(by * 9.4 - timeSec * 21.0);
-        const w2 = Math.sin(bz * 10.2 - timeSec * 33.0 + bx * 4.0);
-        const disp = quiver * 0.044 * (0.65 * w1 + 0.35 * w2);
-        nx += bx * disp;
-        ny += by * disp * 0.7;
-        nz += bz * disp;
+        let nx = (bx * cosT - bz * sinT) * radialScale;
+        let nz = (bx * sinT + bz * cosT) * radialScale;
+        let ny = by + 0.068 * systole * apexW;
+
+        if (quiver > 0.04) {
+          const w1 = Math.sin(bx * 8.4 + timeSec * 28.0) * Math.cos(by * 9.4 - timeSec * 21.0);
+          const w2 = Math.sin(bz * 10.2 - timeSec * 33.0 + bx * 4.0);
+          const disp = quiver * 0.044 * (0.65 * w1 + 0.35 * w2);
+          nx += bx * disp;
+          ny += by * disp * 0.7;
+          nz += bz * disp;
+        }
+
+        arr[i3] = nx;
+        arr[i3 + 1] = ny;
+        arr[i3 + 2] = nz;
       }
-
-      arr[i3] = nx;
-      arr[i3 + 1] = ny;
-      arr[i3 + 2] = nz;
+      pos.needsUpdate = true;
     }
-    pos.needsUpdate = true;
 
     // B. P-Wave Atrial Systole & Aortic Windkessel Pulse
     const atrialScale = 1 - 0.105 * cycle.atrialContraction;

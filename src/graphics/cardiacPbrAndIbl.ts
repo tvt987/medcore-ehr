@@ -98,9 +98,9 @@ export function detectRenderTier(
     return {
       tier: 'balanced-swiftshader',
       tierLabel: 'SW',
-      maxDpr: 1.0,
+      maxDpr: 0.75,
       shadowMapSize: 512,
-      minFrameIntervalMs: 138,
+      minFrameIntervalMs: 130,
     };
   }
 
@@ -115,41 +115,64 @@ export function detectRenderTier(
 
 /**
  * Non-blocking WebGL2 fenceSync queue (0 CPU stalls, 0 gl.finish / readPixels).
+ * Uses clientWaitSync(sync, 0, 0) with wall-clock expiry fallback (default 180ms)
+ * so render loops genuinely skip renderer.render() while TIMEOUT_EXPIRED.
  */
 export class NonBlockingFenceQueue {
-  private readonly pending: WebGLSync[] = [];
+  private readonly pending: Array<{ sync: WebGLSync; issuedAtMs: number }> = [];
   private completed = 0;
 
   public get completedCount(): number {
     return this.completed;
   }
 
-  public pollAndEnqueue(gl: WebGLRenderingContext | WebGL2RenderingContext | null): void {
-    if (!gl || typeof (gl as WebGL2RenderingContext).fenceSync !== 'function') {
-      return;
+  public shouldSkipRender(
+    gl: WebGLRenderingContext | WebGL2RenderingContext | null,
+    nowMs = performance.now(),
+    expiryMs = 180,
+  ): boolean {
+    if (!gl || typeof (gl as WebGL2RenderingContext).clientWaitSync !== 'function') {
+      return false;
     }
     const gl2 = gl as WebGL2RenderingContext;
 
     while (this.pending.length > 0) {
       const front = this.pending[0];
-      const status = gl2.clientWaitSync(front, 0, 0);
-      if (
-        status === gl2.ALREADY_SIGNALED ||
-        status === gl2.CONDITION_SATISFIED ||
-        status === gl2.WAIT_FAILED
-      ) {
-        gl2.deleteSync(front);
+      const status = gl2.clientWaitSync(front.sync, 0, 0);
+      if (status === gl2.TIMEOUT_EXPIRED) {
+        if (nowMs - front.issuedAtMs <= expiryMs) {
+          return true;
+        }
+        gl2.deleteSync(front.sync);
         this.pending.shift();
+        continue;
+      }
+      gl2.deleteSync(front.sync);
+      this.pending.shift();
+      if (status === gl2.ALREADY_SIGNALED || status === gl2.CONDITION_SATISFIED) {
         this.completed += 1;
-      } else {
-        break;
       }
     }
 
-    if (this.pending.length < 3) {
+    return false;
+  }
+
+  public pollAndEnqueue(
+    gl: WebGLRenderingContext | WebGL2RenderingContext | null,
+    nowMs = performance.now(),
+    expiryMs = 180,
+  ): void {
+    if (!gl || typeof (gl as WebGL2RenderingContext).fenceSync !== 'function') {
+      return;
+    }
+    const gl2 = gl as WebGL2RenderingContext;
+    this.shouldSkipRender(gl2, nowMs, expiryMs);
+
+    if (this.pending.length < 1) {
       const sync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
       if (sync) {
-        this.pending.push(sync);
+        this.pending.push({ sync, issuedAtMs: nowMs });
+        gl2.flush();
       }
     }
   }
@@ -157,8 +180,8 @@ export class NonBlockingFenceQueue {
   public dispose(gl: WebGLRenderingContext | WebGL2RenderingContext | null): void {
     if (gl && typeof (gl as WebGL2RenderingContext).deleteSync === 'function') {
       const gl2 = gl as WebGL2RenderingContext;
-      for (const s of this.pending) {
-        gl2.deleteSync(s);
+      for (const item of this.pending) {
+        gl2.deleteSync(item.sync);
       }
     }
     this.pending.length = 0;
@@ -245,45 +268,57 @@ function bakeStudioPmremTarget(
 }
 
 export class SurgicalDualPmremController {
-  private readonly obsidianTarget: THREE.WebGLRenderTarget;
-  private readonly daylightTarget: THREE.WebGLRenderTarget;
+  private readonly renderer: THREE.WebGLRenderer;
+  private obsidianTarget: THREE.WebGLRenderTarget | null = null;
+  private daylightTarget: THREE.WebGLRenderTarget | null = null;
   private appliedPreset: SurgicalLightingPreset | null = null;
   private isDisposed = false;
 
   public constructor(renderer: THREE.WebGLRenderer) {
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
+    this.renderer = renderer;
+  }
 
-    // ObsidianLabPMREM (Diagnostic Dark Surgical Cardiology Theater default)
-    this.obsidianTarget = bakeStudioPmremTarget(
-      pmrem,
-      '#060b16',
-      '#101a2e',
-      '#04070f',
-      [
-        { position: [-6.5, 22, 1], lookAt: [-5, 0, 0], size: [3.4, 26], colorHex: '#dbf4ff', intensity: 4.6 },
-        { position: [6.5, 22, 1], lookAt: [5, 0, 0], size: [3.4, 26], colorHex: '#bae6fd', intensity: 4.2 },
-        { position: [-18, 7, -10], lookAt: [0, 1, 0], size: [16, 4.5], colorHex: '#38bdf8', intensity: 2.9 },
-        { position: [18, 6, 11], lookAt: [0, 1, 0], size: [14, 4.0], colorHex: '#fda4af', intensity: 2.1 },
-      ],
-      0.022,
-    );
+  private getOrBakeTarget(preset: SurgicalLightingPreset): THREE.WebGLRenderTarget {
+    if (preset === 'obsidian') {
+      if (!this.obsidianTarget) {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        // ObsidianLabPMREM (Diagnostic Dark Surgical Cardiology Theater default)
+        this.obsidianTarget = bakeStudioPmremTarget(
+          pmrem,
+          '#060b16',
+          '#101a2e',
+          '#04070f',
+          [
+            { position: [-6.5, 22, 1], lookAt: [-5, 0, 0], size: [3.4, 26], colorHex: '#dbf4ff', intensity: 4.6 },
+            { position: [6.5, 22, 1], lookAt: [5, 0, 0], size: [3.4, 26], colorHex: '#bae6fd', intensity: 4.2 },
+            { position: [-18, 7, -10], lookAt: [0, 1, 0], size: [16, 4.5], colorHex: '#38bdf8', intensity: 2.9 },
+            { position: [18, 6, 11], lookAt: [0, 1, 0], size: [14, 4.0], colorHex: '#fda4af', intensity: 2.1 },
+          ],
+          0.022,
+        );
+        pmrem.dispose();
+      }
+      return this.obsidianTarget;
+    }
 
-    // ClinicalDaylightPMREM (Sterile D65 Daylight Operating Room toggle)
-    this.daylightTarget = bakeStudioPmremTarget(
-      pmrem,
-      '#cbd9ea',
-      '#edf3f9',
-      '#c3ccd6',
-      [
-        { position: [0, 24, 0], lookAt: [0, 0, 0], size: [28, 28], colorHex: '#ffffff', intensity: 3.1 },
-        { position: [20, 12, 9], lookAt: [0, 1, 0], size: [16, 10], colorHex: '#f8fcff', intensity: 2.6 },
-        { position: [-20, 10, -8], lookAt: [0, 1, 0], size: [16, 10], colorHex: '#d8eafc', intensity: 1.85 },
-      ],
-      0.036,
-    );
-
-    pmrem.dispose();
+    if (!this.daylightTarget) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      // ClinicalDaylightPMREM (Sterile D65 Daylight Operating Room — lazy-baked on first toggle)
+      this.daylightTarget = bakeStudioPmremTarget(
+        pmrem,
+        '#cbd9ea',
+        '#edf3f9',
+        '#c3ccd6',
+        [
+          { position: [0, 24, 0], lookAt: [0, 0, 0], size: [28, 28], colorHex: '#ffffff', intensity: 3.1 },
+          { position: [20, 12, 9], lookAt: [0, 1, 0], size: [16, 10], colorHex: '#f8fcff', intensity: 2.6 },
+          { position: [-20, 10, -8], lookAt: [0, 1, 0], size: [16, 10], colorHex: '#d8eafc', intensity: 1.85 },
+        ],
+        0.036,
+      );
+      pmrem.dispose();
+    }
+    return this.daylightTarget;
   }
 
   /** Dirty-guarded IBL switcher: NEVER rebinds scene.environment unless preset actually changed! */
@@ -292,12 +327,13 @@ export class SurgicalDualPmremController {
       return false;
     }
     this.appliedPreset = preset;
+    const target = this.getOrBakeTarget(preset);
     if (preset === 'obsidian') {
-      scene.environment = this.obsidianTarget.texture;
+      scene.environment = target.texture;
       scene.environmentIntensity = 0.96;
       scene.background = new THREE.Color(0x070e1b);
     } else {
-      scene.environment = this.daylightTarget.texture;
+      scene.environment = target.texture;
       scene.environmentIntensity = 0.94;
       scene.background = new THREE.Color(0xe6eff7);
     }
@@ -307,8 +343,10 @@ export class SurgicalDualPmremController {
   public dispose(): void {
     if (this.isDisposed) return;
     this.isDisposed = true;
-    this.obsidianTarget.dispose();
-    this.daylightTarget.dispose();
+    this.obsidianTarget?.dispose();
+    this.obsidianTarget = null;
+    this.daylightTarget?.dispose();
+    this.daylightTarget = null;
   }
 }
 
@@ -751,6 +789,11 @@ const PBR_SLOTS = [
   'aoMap',
 ] as const;
 
+const _losCacheByScene = new WeakMap<
+  THREE.Scene,
+  { camPos: THREE.Vector3; result: { ratio: number; clear: boolean } }
+>();
+
 export function inspectAndPublishCardiacStageMetrics(params: {
   scene: THREE.Scene;
   renderer: THREE.WebGLRenderer;
@@ -811,12 +854,21 @@ export function inspectAndPublishCardiacStageMetrics(params: {
     }
   });
 
-  const los = evaluateHeroLineOfSight5Ray(
-    params.scene,
-    params.camera,
-    params.heroAnchor,
-    params.heroRadius,
-  );
+  let cachedLos = _losCacheByScene.get(params.scene);
+  if (!cachedLos || params.camera.position.distanceToSquared(cachedLos.camPos) > 0.25) {
+    const freshLos = evaluateHeroLineOfSight5Ray(
+      params.scene,
+      params.camera,
+      params.heroAnchor,
+      params.heroRadius,
+    );
+    cachedLos = {
+      camPos: params.camera.position.clone(),
+      result: freshLos,
+    };
+    _losCacheByScene.set(params.scene, cachedLos);
+  }
+  const los = cachedLos.result;
   const perfPatch = params.telemetryGuard.toStageMetricsPatch();
   const infoTris = params.renderer.info.render.triangles;
   const infoCalls = params.renderer.info.render.calls;
