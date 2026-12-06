@@ -19,6 +19,17 @@ import {
   type CardiacSimulatorState,
   type DefibState,
 } from '../engines/cardiacCodeBlueEngine';
+import {
+  CLINICAL_ACTIVITY_PHASES,
+  CLINICAL_ACTIVITY_PHASE_ORDER,
+  advanceClinicalDirector,
+  createInitialClinicalDirectorState,
+  evaluateClinicalChoreography,
+  selectClinicalPhase,
+  toggleClinicalAutoCycle,
+  type ClinicalActivityPhaseId,
+  type ClinicalDirectorState,
+} from '../engines/clinicalActivityDirector';
 import type { PatientRecord } from '../engines/types';
 import { computeDampFactor, shouldRunRafLoop } from '../engines/studioMotion';
 import { ExtendedProceduralAudioFoley } from '../graphics/aetherAnechoicFoley';
@@ -30,6 +41,10 @@ import {
   inspectAndPublishCardiacStageMetrics,
   type SurgicalLightingPreset,
 } from '../graphics/cardiacPbrAndIbl';
+import {
+  buildLivingCardiacCareActors,
+  type LivingCardiacCareRig,
+} from '../graphics/livingCardiacCareActors';
 import { buildCardiacSceneRig, type CardiacSceneRig } from './cardiacHeartGeometry';
 import {
   AlertTriangleIcon,
@@ -66,10 +81,10 @@ const CAMERA_PRESETS: Record<
   CameraPreset,
   { theta: number; phi: number; targetY: number; radiusScale: number }
 > = {
-  anterior: { theta: 0.14, phi: 1.46, targetY: 0.34, radiusScale: 1.0 },
-  cutaway: { theta: 0.42, phi: 1.32, targetY: 0.30, radiusScale: 0.88 },
-  aortic: { theta: -0.32, phi: 1.18, targetY: 0.56, radiusScale: 0.9 },
-  lateral: { theta: 1.05, phi: 1.45, targetY: 0.24, radiusScale: 0.94 },
+  anterior: { theta: 0.04, phi: 1.44, targetY: 0.02, radiusScale: 1.0 },
+  cutaway: { theta: 0.34, phi: 1.32, targetY: 0.14, radiusScale: 0.86 },
+  aortic: { theta: -0.26, phi: 1.18, targetY: 0.42, radiusScale: 0.88 },
+  lateral: { theta: 0.92, phi: 1.44, targetY: 0.12, radiusScale: 0.94 },
 };
 
 const HOTSPOT_CAMERA_ANGLES: Record<
@@ -215,6 +230,9 @@ export function CardiacTwin3D({
   const [simState, setSimState] = useState<CardiacSimulatorState>(() =>
     createInitialCardiacState(),
   );
+  const [directorState, setDirectorState] = useState<ClinicalDirectorState>(() =>
+    createInitialClinicalDirectorState(true),
+  );
   const [internalPaused, setInternalPaused] = useState(false);
   const isPaused = externalPaused ?? internalPaused;
 
@@ -253,6 +271,8 @@ export function CardiacTwin3D({
   const telemetryGuardRef = useRef<ClientPerfTelemetryGuard | null>(null);
 
   const simRef = useRef<CardiacSimulatorState>(simState);
+  const directorRef = useRef<ClinicalDirectorState>(directorState);
+  const prevPatientIdRef = useRef<string>(patient.id);
   const uiSyncRef = useRef({
     xrayMode,
     selectedHotspot,
@@ -285,6 +305,10 @@ export function CardiacTwin3D({
 
   // Sync baseline rhythm when clinician selects a different ward patient
   useEffect(() => {
+    if (prevPatientIdRef.current === patient.id) {
+      return;
+    }
+    prevPatientIdRef.current = patient.id;
     let mappedRhythm: CardiacRhythmId = 'NSR';
     if (patient.rhythmPreset === 'st_elevation') {
       mappedRhythm = 'V_TACH';
@@ -299,6 +323,37 @@ export function CardiacTwin3D({
     setSimState(next);
     requestBurstFramesRef.current?.(14);
   }, [patient.id, patient.rhythmPreset, patient.vitals.systolicBp, patient.vitals.heartRate]);
+
+  const syncPhaseRhythmAndCamera = useCallback((phaseId: ClinicalActivityPhaseId) => {
+    const spec = CLINICAL_ACTIVITY_PHASES[phaseId];
+    if (simRef.current.rhythm !== spec.recommendedRhythm) {
+      const nextSim = triggerCardiacRhythm(
+        simRef.current,
+        spec.recommendedRhythm,
+        simRef.current.simTimeSec,
+      );
+      simRef.current = nextSim;
+      setSimState(nextSim);
+    }
+  }, []);
+
+  const handleSelectClinicalPhase = useCallback(
+    (phaseId: ClinicalActivityPhaseId) => {
+      const nextDirector = selectClinicalPhase(directorRef.current, phaseId, true);
+      directorRef.current = nextDirector;
+      setDirectorState(nextDirector);
+      syncPhaseRhythmAndCamera(phaseId);
+      requestBurstFramesRef.current?.(28);
+    },
+    [syncPhaseRhythmAndCamera],
+  );
+
+  const handleToggleClinicalAutoCycle = useCallback(() => {
+    const nextDirector = toggleClinicalAutoCycle(directorRef.current);
+    directorRef.current = nextDirector;
+    setDirectorState(nextDirector);
+    requestBurstFramesRef.current?.(18);
+  }, []);
 
   const handleTogglePause = useCallback(() => {
     if (onTogglePause) {
@@ -517,11 +572,11 @@ export function CardiacTwin3D({
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(tierProfile.shadowMapSize, tierProfile.shadowMapSize);
     keyLight.shadow.camera.near = 0.8;
-    keyLight.shadow.camera.far = 16;
-    keyLight.shadow.camera.left = -2.8;
-    keyLight.shadow.camera.right = 2.8;
-    keyLight.shadow.camera.top = 2.8;
-    keyLight.shadow.camera.bottom = -2.6;
+    keyLight.shadow.camera.far = 18;
+    keyLight.shadow.camera.left = -4.5;
+    keyLight.shadow.camera.right = 4.5;
+    keyLight.shadow.camera.top = 3.4;
+    keyLight.shadow.camera.bottom = -3.2;
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
@@ -564,6 +619,9 @@ export function CardiacTwin3D({
 
     const rig: CardiacSceneRig = buildCardiacSceneRig();
     scene.add(rig.rootGroup);
+
+    const livingActors: LivingCardiacCareRig = buildLivingCardiacCareActors();
+    scene.add(livingActors.group);
 
     // Dirty-guarded resize observer — never reallocates WebGL backbuffer unless w/h/dpr changed
     let lastW = 0;
@@ -786,6 +844,8 @@ export function CardiacTwin3D({
     let lastSyncedRosc = simRef.current.defib.roscActive;
     let isDocHidden = typeof document !== 'undefined' ? document.hidden : false;
     let isInViewport = true;
+    let isBgPausedByEvent = false;
+    const isEffectivelyPaused = () => pausedRef.current || isBgPausedByEvent;
 
     const onScrollBurst = () => {
       scrollingUntilMs = performance.now() + 240;
@@ -800,10 +860,10 @@ export function CardiacTwin3D({
           window.clearTimeout(paceTimerId);
           paceTimerId = 0;
         }
-        if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
+        if (shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused())) {
           paceTimerId = window.setTimeout(() => {
             paceTimerId = 0;
-            if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
+            if (shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused()) && !rafId) {
               rafId = requestAnimationFrame(tickFrame);
             }
           }, 252);
@@ -817,7 +877,7 @@ export function CardiacTwin3D({
       burstFramesRemaining = Math.max(burstFramesRemaining, frames);
       if (
         paceTimerId &&
-        shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)
+        shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused())
       ) {
         window.clearTimeout(paceTimerId);
         paceTimerId = 0;
@@ -837,17 +897,37 @@ export function CardiacTwin3D({
         !advanceSim || lastTickMs === 0 ? 16.67 : Math.min(220, Math.max(1, nowMs - lastTickMs));
       lastTickMs = nowMs;
       const dtSec = advanceSim ? Math.min(0.18, dtMs / 1000) : 0;
+      const clampedActorDt = advanceSim ? Math.min(0.05, dtSec) : 0;
 
       if (dtSec > 0) {
         const prevSim = simRef.current;
-        const nextSim = advanceCardiacSimulation(prevSim, dtSec);
+        let nextSim = advanceCardiacSimulation(prevSim, dtSec);
         simRef.current = nextSim;
 
-        // Only trigger discrete React re-render on state-machine transitions (CHARGING -> READY_200J -> STANDBY), NEVER 60fps
-        if (
+        // Advance Wave 18 Living World clinical choreography director (clamped dt <= 0.05s)
+        const dirStep = advanceClinicalDirector(directorRef.current, clampedActorDt);
+        directorRef.current = dirStep.state;
+
+        let shouldSyncReactSim =
           nextSim.defib.state !== lastSyncedDefibState ||
-          nextSim.defib.roscActive !== lastSyncedRosc
-        ) {
+          nextSim.defib.roscActive !== lastSyncedRosc;
+
+        if (dirStep.phaseChanged) {
+          setDirectorState(dirStep.state);
+          const nextSpec = CLINICAL_ACTIVITY_PHASES[dirStep.state.phase];
+          if (nextSim.rhythm !== nextSpec.recommendedRhythm) {
+            nextSim = triggerCardiacRhythm(
+              nextSim,
+              nextSpec.recommendedRhythm,
+              nextSim.simTimeSec,
+            );
+            simRef.current = nextSim;
+            shouldSyncReactSim = true;
+          }
+        }
+
+        // Only trigger discrete React re-render on discrete state-machine transitions, NEVER 60fps
+        if (shouldSyncReactSim) {
           lastSyncedDefibState = nextSim.defib.state;
           lastSyncedRosc = nextSim.defib.roscActive;
           setSimState(nextSim);
@@ -867,7 +947,7 @@ export function CardiacTwin3D({
       const o = orbitRef.current;
       if (!o.isDragging && !o.userInteracted && dtSec > 0) {
         o.targetTheta =
-          CAMERA_PRESETS.anterior.theta + Math.sin(sim.simTimeSec * 0.32) * 0.08;
+          CAMERA_PRESETS.anterior.theta + Math.sin(sim.simTimeSec * 0.28) * 0.06;
       }
       const damp = computeDampFactor(11, Math.min(60, dtMs));
       o.theta += (o.targetTheta - o.theta) * damp;
@@ -875,7 +955,7 @@ export function CardiacTwin3D({
       o.targetY += (o.desiredTargetY - o.targetY) * damp;
       o.radiusScale += (o.desiredRadiusScale - o.radiusScale) * damp;
 
-      const baseRadius = lastW < 520 ? 6.18 : 5.72;
+      const baseRadius = lastW < 520 ? 7.85 : 7.45;
       const r = baseRadius * o.radiusScale;
       cameraTarget.set(0, o.targetY, 0.04);
       camera.position.set(
@@ -904,6 +984,16 @@ export function CardiacTwin3D({
         roscActive: sim.defib.roscActive,
         lightingPreset: lightingPresetRef.current,
         timeSec: sim.simTimeSec,
+      });
+
+      // Update Wave 18 Living World care team actors, vitals console, overhead arm & CT/ROSC halos
+      const choreographyPose = evaluateClinicalChoreography(directorRef.current);
+      livingActors.updateFrame({
+        pose: choreographyPose,
+        lightingPreset: lightingPresetRef.current,
+        heartRateBpm: sim.hemodynamics.heartRateBpm,
+        timeSec: sim.simTimeSec,
+        dtSec: clampedActorDt,
       });
 
       // Wave 13 pooled audio foley update (no-op while muted)
@@ -987,7 +1077,7 @@ export function CardiacTwin3D({
     };
 
     const scheduleNextTick = (overrideDelayMs?: number) => {
-      if (!shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
+      if (!shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused())) {
         rafId = 0;
         paceTimerId = 0;
         return;
@@ -1001,7 +1091,7 @@ export function CardiacTwin3D({
       if (overrideDelayMs !== undefined && overrideDelayMs > 0) {
         paceTimerId = window.setTimeout(() => {
           paceTimerId = 0;
-          if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
+          if (shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused()) && !rafId) {
             rafId = requestAnimationFrame(tickFrame);
           }
         }, overrideDelayMs);
@@ -1029,7 +1119,7 @@ export function CardiacTwin3D({
         // within <1s WITHOUT piling unpaced frames into the software rasterizer queue.
         paceTimerId = window.setTimeout(() => {
           paceTimerId = 0;
-          if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
+          if (shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused()) && !rafId) {
             rafId = requestAnimationFrame(tickFrame);
           }
         }, 55);
@@ -1039,7 +1129,7 @@ export function CardiacTwin3D({
       const waitMs = interactiveBurst ? Math.min(80, tierProfile.minFrameIntervalMs) : Math.max(130, tierProfile.minFrameIntervalMs);
       paceTimerId = window.setTimeout(() => {
         paceTimerId = 0;
-        if (shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current) && !rafId) {
+        if (shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused()) && !rafId) {
           rafId = requestAnimationFrame(tickFrame);
         }
       }, waitMs);
@@ -1051,7 +1141,7 @@ export function CardiacTwin3D({
         window.clearTimeout(paceTimerId);
         paceTimerId = 0;
       }
-      if (!shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current)) {
+      if (!shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused())) {
         return;
       }
 
@@ -1077,7 +1167,7 @@ export function CardiacTwin3D({
     };
 
     const syncLoopState = () => {
-      const active = shouldRunRafLoop(isDocHidden, isInViewport, pausedRef.current);
+      const active = shouldRunRafLoop(isDocHidden, isInViewport, isEffectivelyPaused());
       telemetryGuard.setPaused(!active);
       if (active) {
         if (!rafId && !paceTimerId) {
@@ -1127,6 +1217,13 @@ export function CardiacTwin3D({
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
+    const onPauseBgWebgl = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ paused?: boolean }>).detail;
+      isBgPausedByEvent = Boolean(detail?.paused);
+      syncLoopState();
+    };
+    window.addEventListener('tvt:pause-bg-webgl', onPauseBgWebgl);
+
     const intersectionObserver =
       typeof IntersectionObserver !== 'undefined'
         ? new IntersectionObserver(
@@ -1162,8 +1259,15 @@ export function CardiacTwin3D({
 
     // Pre-compile all 5 custom GLSL shaders + shadow depth programs once on mount before steady sampling
     cameraTarget.set(0, CAMERA_PRESETS.anterior.targetY, 0.04);
-    camera.position.set(0.65, 0.78, 4.92);
+    camera.position.set(0.28, 0.96, 7.42);
     camera.lookAt(cameraTarget);
+    livingActors.updateFrame({
+      pose: evaluateClinicalChoreography(directorRef.current),
+      lightingPreset: lightingPresetRef.current,
+      heartRateBpm: simRef.current.hemodynamics.heartRateBpm,
+      timeSec: 0,
+      dtSec: 0,
+    });
     renderer.compile(scene, camera);
     const bootT0 = performance.now();
     telemetryGuard.beginFrame(bootT0);
@@ -1180,6 +1284,7 @@ export function CardiacTwin3D({
       if (rafId) cancelAnimationFrame(rafId);
       if (paceTimerId) window.clearTimeout(paceTimerId);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('tvt:pause-bg-webgl', onPauseBgWebgl);
       window.removeEventListener('wheel', onScrollBurst);
       window.removeEventListener('scroll', onScrollBurst);
       window.removeEventListener('keydown', onModifierKeyDown);
@@ -1206,6 +1311,7 @@ export function CardiacTwin3D({
         };
       }
 
+      livingActors.dispose();
       rig.dispose();
       pmremCtrl.dispose();
       renderer.dispose();
@@ -1217,6 +1323,7 @@ export function CardiacTwin3D({
   }, [isPaused]);
 
   const activeBaseline = RHYTHM_BASELINES[simState.rhythm];
+  const activePhaseSpec = CLINICAL_ACTIVITY_PHASES[directorState.phase];
   const defib = simState.defib;
   const activeHotspotMeta = selectedHotspot
     ? ANATOMY_HOTSPOTS.find((item) => item.id === selectedHotspot) ?? null
@@ -1442,185 +1549,279 @@ export function CardiacTwin3D({
         </div>
       </div>
 
-      {/* Primary 3D Surgical Cardiology Viewport (>=62% width x >=580px height at 1440x900) */}
-      <div
-        className={`relative w-full h-[360px] sm:h-[588px] xl:h-[596px] select-none ${
-          darkMode ? 'bg-[#070E1B]' : 'bg-[#E6EFF7]'
-        }`}
-      >
+      {/* Primary 3D Surgical Cardiology Viewport + Living World Care Team Scenario Bar */}
+      <div className="relative">
         <div
-          ref={stageRef}
-          className="w-full h-full cursor-grab active:cursor-grabbing"
-        />
-
-        {webglUnavailable && (
-          <div className="absolute inset-0 flex items-center justify-center p-6 text-center font-mono text-xs text-slate-300 bg-[#070E1B]">
-            WebGL2 Surgical Cardiology Stage unavailable in current graphics context; deterministic ACLS hemodynamic engine remains active.
-          </div>
-        )}
-
-        {/* Top-Left Compact Live Hemodynamic Strip (Ref-updated, 0 rAF setState, unobstructed on mobile) */}
-        <div
-          className={`pointer-events-none hidden sm:flex absolute top-2.5 left-2.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10.5px] flex-wrap items-center gap-x-2.5 gap-y-1 max-w-[62%] ${hudPillSurface}`}
+          className={`relative w-full h-[360px] sm:h-[588px] xl:h-[596px] select-none ${
+            darkMode ? 'bg-[#070E1B]' : 'bg-[#E6EFF7]'
+          }`}
         >
-          <span className="inline-flex items-center gap-1 font-bold text-[#10B981]">
-            <HeartPulseIcon className="w-3.5 h-3.5" />
-            <span>{isVi ? 'Mạch' : 'HR'}</span>
-            <span ref={hrDomRef}>{simState.hemodynamics.heartRateBpm}</span>
-          </span>
-          <span>
-            {isVi ? 'HA' : 'BP'}{' '}
-            <strong ref={bpDomRef} className="font-bold">
-              {simState.hemodynamics.systolicBp}/{simState.hemodynamics.diastolicBp} (
-              {simState.hemodynamics.mapMmHg})
-            </strong>
-          </span>
-          <span>
-            SpO2{' '}
-            <strong ref={spo2DomRef} className="text-sky-400">
-              {simState.hemodynamics.spo2Percent}%
-            </strong>
-          </span>
-          <span className="hidden sm:inline">
-            {isVi ? 'CLT' : 'CO'}{' '}
-            <strong ref={coDomRef}>
-              {simState.hemodynamics.cardiacOutputLMin.toFixed(1)} L/m
-            </strong>
-          </span>
-          <span
-            ref={news2DomRef}
-            className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 font-bold"
+          <div
+            ref={stageRef}
+            className="w-full h-full cursor-grab active:cursor-grabbing"
+          />
+
+          {webglUnavailable && (
+            <div className="absolute inset-0 flex items-center justify-center p-6 text-center font-mono text-xs text-slate-300 bg-[#070E1B]">
+              WebGL2 Surgical Cardiology Stage unavailable in current graphics context; deterministic ACLS hemodynamic engine remains active.
+            </div>
+          )}
+
+          {/* Top-Left Compact Live Hemodynamic Strip (Ref-updated, 0 rAF setState, unobstructed on mobile) */}
+          <div
+            className={`pointer-events-none hidden sm:flex absolute top-2.5 left-2.5 rounded-lg border px-2.5 py-1.5 font-mono text-[10.5px] flex-wrap items-center gap-x-2.5 gap-y-1 max-w-[62%] ${hudPillSurface}`}
           >
-            NEWS2 {simState.hemodynamics.news2Score}
-          </span>
-          <span ref={clockDomRef} className="hidden md:inline opacity-75">
-            T+00:00
-          </span>
+            <span className="inline-flex items-center gap-1 font-bold text-[#10B981]">
+              <HeartPulseIcon className="w-3.5 h-3.5" />
+              <span>{isVi ? 'Mạch' : 'HR'}</span>
+              <span ref={hrDomRef}>{simState.hemodynamics.heartRateBpm}</span>
+            </span>
+            <span>
+              {isVi ? 'HA' : 'BP'}{' '}
+              <strong ref={bpDomRef} className="font-bold">
+                {simState.hemodynamics.systolicBp}/{simState.hemodynamics.diastolicBp} (
+                {simState.hemodynamics.mapMmHg})
+              </strong>
+            </span>
+            <span>
+              SpO2{' '}
+              <strong ref={spo2DomRef} className="text-sky-400">
+                {simState.hemodynamics.spo2Percent}%
+              </strong>
+            </span>
+            <span className="hidden sm:inline">
+              {isVi ? 'CLT' : 'CO'}{' '}
+              <strong ref={coDomRef}>
+                {simState.hemodynamics.cardiacOutputLMin.toFixed(1)} L/m
+              </strong>
+            </span>
+            <span
+              ref={news2DomRef}
+              className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 font-bold"
+            >
+              NEWS2 {simState.hemodynamics.news2Score}
+            </span>
+            <span ref={clockDomRef} className="hidden md:inline opacity-75">
+              T+00:00
+            </span>
+          </div>
+
+          {/* Top-Right Compact IBL Mode + Conduction Phase + Anatomy Target Pills */}
+          <div className="hidden sm:flex absolute top-2.5 right-2.5 flex-col items-end gap-1.5 max-w-[46%]">
+            <div
+              data-testid="cardiac-lighting-mode-pill"
+              className={`pointer-events-none rounded-lg border px-2.5 py-1 font-mono text-[10px] font-bold flex items-center gap-2 ${hudPillSurface}`}
+            >
+              <span className="text-cyan-400">
+                {darkMode
+                  ? isVi
+                    ? 'PHÒNG TỐI LAB'
+                    : 'OBSIDIAN LAB IBL'
+                  : isVi
+                    ? 'PHÒNG MỔ SÁNG'
+                    : 'DAYLIGHT OR IBL'}
+              </span>
+              <span>·</span>
+              <span ref={phaseDomRef}>
+                {isVi ? PHASE_LABELS_VI.DIASTOLE : PHASE_LABELS_EN.DIASTOLE}
+              </span>
+              {xrayMode && (
+                <span className="px-1.5 py-0.5 rounded bg-[#0284C7] text-white text-[9.5px]">
+                  {isVi ? 'CẮT LỚP' : 'CUTAWAY'}
+                </span>
+              )}
+            </div>
+
+            <div className="hidden sm:flex flex-wrap justify-end gap-1">
+              {HOTSPOT_SHORT_PILLS.map((h) => {
+                const active = selectedHotspot === h.id;
+                return (
+                  <button
+                    key={h.id}
+                    type="button"
+                    data-testid={`anatomy-pill-${h.id}`}
+                    onClick={() => handleSelectHotspot(h.id)}
+                    className={`px-2 py-0.5 rounded border font-mono text-[10px] font-semibold cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-[#0284C7] border-cyan-300 text-white'
+                        : darkMode
+                          ? 'bg-[#070E1B]/90 border-slate-700 text-slate-200 hover:border-cyan-400'
+                          : 'bg-white/92 border-slate-300 text-slate-700 hover:border-[#0369A1]'
+                    }`}
+                  >
+                    {isVi ? h.vi : h.en}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Bottom-Left Synchronized Lead-II ECG Oscilloscope */}
+          <div
+            className={`pointer-events-none hidden sm:block absolute bottom-2.5 left-2.5 rounded-lg border p-1.5 ${hudPillSurface}`}
+          >
+            <div className="flex items-center justify-between gap-2 px-1 pb-0.5 font-mono text-[9.5px]">
+              <span className="font-bold text-cyan-400">
+                {isVi ? 'ECG CHUYỂN ĐẠO II · ĐỒNG BỘ 3D' : 'LEAD-II ECG · 3D PHASE-LOCK'}
+              </span>
+              <span className="opacity-70">{isVi ? 'Ctrl+Lăn để Zoom' : 'Ctrl+Wheel Zoom'}</span>
+            </div>
+            <canvas
+              ref={ecgCanvasRef}
+              width={192}
+              height={46}
+              className="block rounded border border-slate-800"
+            />
+          </div>
+
+          {/* Bottom-Right Dynamic Anatomy Callout OR Post-Shock ROSC Recovery Banner (stacks above Scenario Bar) */}
+          {(activeHotspotMeta || defib.roscBannerText) && (
+            <div
+              data-testid={
+                activeHotspotMeta ? 'cardiac-hotspot-callout' : 'cardiac-rosc-banner'
+              }
+              className={`absolute bottom-2.5 sm:bottom-[86px] right-2.5 max-w-[320px] rounded-lg border p-2.5 text-xs ${
+                defib.roscBannerText && !activeHotspotMeta
+                  ? 'bg-emerald-950/95 border-emerald-500 text-emerald-100'
+                  : hudPillSurface
+              }`}
+            >
+              {activeHotspotMeta ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 font-bold text-[11px] text-cyan-400">
+                      <CrosshairPinIcon className="w-3.5 h-3.5 shrink-0" />
+                      {activeHotspotMeta.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedHotspot(null)}
+                      aria-label="Close anatomy inspector"
+                      className="p-0.5 rounded hover:bg-slate-700/40 cursor-pointer"
+                    >
+                      <XIcon className="w-3 h-3" />
+                    </button>
+                  </div>
+                  <div className="font-mono text-[10px] opacity-80">
+                    {activeHotspotMeta.code} · {activeHotspotMeta.clinicalMetricLabel}
+                  </div>
+                  <div
+                    ref={hotspotLiveMetricDomRef}
+                    className="font-mono text-[10.5px] font-bold text-emerald-400"
+                  >
+                    {formatHotspotLiveMetric(activeHotspotMeta.id, simState, isVi)}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2">
+                  <CheckIcon className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-mono text-[10.5px] font-bold uppercase text-emerald-300">
+                      {isVi
+                        ? 'PHỤC HỒI TUẦN HOÀN TỰ NHIÊN (ROSC · 200J)'
+                        : '200J BIPHASIC ROSC ACHIEVED'}
+                    </div>
+                    <div className="text-[11px] leading-snug mt-0.5">
+                      {defib.roscBannerText}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Top-Right Compact IBL Mode + Conduction Phase + Anatomy Target Pills */}
-        <div className="hidden sm:flex absolute top-2.5 right-2.5 flex-col items-end gap-1.5 max-w-[46%]">
-          <div
-            data-testid="cardiac-lighting-mode-pill"
-            className={`pointer-events-none rounded-lg border px-2.5 py-1 font-mono text-[10px] font-bold flex items-center gap-2 ${hudPillSurface}`}
-          >
-            <span className="text-cyan-400">
-              {darkMode
-                ? isVi
-                  ? 'PHÒNG TỐI LAB'
-                  : 'OBSIDIAN LAB IBL'
-                : isVi
-                  ? 'PHÒNG MỔ SÁNG'
-                  : 'DAYLIGHT OR IBL'}
-            </span>
-            <span>·</span>
-            <span ref={phaseDomRef}>
-              {isVi ? PHASE_LABELS_VI.DIASTOLE : PHASE_LABELS_EN.DIASTOLE}
-            </span>
-            {xrayMode && (
-              <span className="px-1.5 py-0.5 rounded bg-[#0284C7] text-white text-[9.5px]">
-                {isVi ? 'CẮT LỚP' : 'CUTAWAY'}
+        {/* Wave 18 Living World — Compact Bilingual Cardiac Care Team Scenario Bar */}
+        <div
+          data-testid="clinical-activity-director-bar"
+          aria-label={isVi ? 'Kịch bản Ê-kíp Tim mạch 3D' : 'Cardiac Care Team Scenario Bar'}
+          className={`px-2.5 py-1.5 border-t sm:border sm:rounded-lg sm:absolute sm:bottom-2.5 sm:right-2.5 sm:max-w-[calc(100%-228px)] z-10 ${
+            darkMode
+              ? 'bg-[#070E1B]/94 border-slate-700/85 text-slate-100'
+              : 'bg-white/95 border-slate-300 text-slate-900'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 pb-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: activePhaseSpec.accentHex }}
+              />
+              <span className="font-mono text-[9.5px] font-bold uppercase tracking-wider text-cyan-400 shrink-0">
+                {isVi ? 'Ê-KÍP TIM MẠCH' : 'CARE TEAM'}
               </span>
-            )}
+              <span
+                data-testid="clinical-phase-role-note"
+                className={`text-[10px] truncate ${
+                  darkMode ? 'text-slate-300' : 'text-slate-600'
+                }`}
+              >
+                {isVi ? activePhaseSpec.viRoleNote : activePhaseSpec.enRoleNote}
+              </span>
+            </div>
+            <span className="hidden md:inline-flex font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800/80 text-cyan-300 shrink-0">
+              {isVi ? activePhaseSpec.viShortTag : activePhaseSpec.enShortTag}
+            </span>
           </div>
 
-          <div className="hidden sm:flex flex-wrap justify-end gap-1">
-            {HOTSPOT_SHORT_PILLS.map((h) => {
-              const active = selectedHotspot === h.id;
+          <div className="flex flex-wrap items-center gap-1">
+            {CLINICAL_ACTIVITY_PHASE_ORDER.map((phaseId) => {
+              const spec = CLINICAL_ACTIVITY_PHASES[phaseId];
+              const isActive = directorState.phase === phaseId;
+              const activeClass =
+                phaseId === 'arrhythmia_alert'
+                  ? 'bg-amber-600 border-amber-300 text-white'
+                  : phaseId === 'sinus_restored'
+                    ? 'bg-emerald-600 border-emerald-300 text-white'
+                    : 'bg-[#0284C7] border-cyan-300 text-white';
+
               return (
                 <button
-                  key={h.id}
+                  key={phaseId}
                   type="button"
-                  data-testid={`anatomy-pill-${h.id}`}
-                  onClick={() => handleSelectHotspot(h.id)}
-                  className={`px-2 py-0.5 rounded border font-mono text-[10px] font-semibold cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[#0284C7] border-cyan-300 text-white'
+                  data-testid={`care-phase-${phaseId}`}
+                  aria-pressed={isActive}
+                  onClick={() => handleSelectClinicalPhase(phaseId)}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-semibold transition-colors cursor-pointer ${
+                    isActive
+                      ? activeClass
                       : darkMode
-                        ? 'bg-[#070E1B]/90 border-slate-700 text-slate-200 hover:border-cyan-400'
-                        : 'bg-white/92 border-slate-300 text-slate-700 hover:border-[#0369A1]'
+                        ? 'bg-[#0F1B31] border-slate-700 text-slate-200 hover:border-cyan-400'
+                        : 'bg-slate-50 border-slate-300 text-slate-700 hover:border-[#0369A1]'
                   }`}
                 >
-                  {isVi ? h.vi : h.en}
+                  <span className="font-mono text-[9px] opacity-75">
+                    0{spec.stepNumber}
+                  </span>
+                  <span>{isVi ? spec.viLabel : spec.enLabel}</span>
                 </button>
               );
             })}
+
+            <button
+              type="button"
+              data-testid="care-phase-autocycle-toggle"
+              aria-pressed={directorState.autoCycle}
+              onClick={handleToggleClinicalAutoCycle}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-mono text-[10px] font-bold transition-colors cursor-pointer ${
+                directorState.autoCycle
+                  ? darkMode
+                    ? 'bg-emerald-950/90 border-emerald-500/80 text-emerald-300'
+                    : 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                  : darkMode
+                    ? 'bg-[#0F1B31] border-slate-700 text-slate-400 hover:text-slate-200'
+                    : 'bg-slate-100 border-slate-300 text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  directorState.autoCycle ? 'bg-emerald-400' : 'bg-slate-500'
+                }`}
+              />
+              <span>{isVi ? 'Tự động' : 'Auto'}</span>
+            </button>
           </div>
         </div>
-
-        {/* Bottom-Left Synchronized Lead-II ECG Oscilloscope */}
-        <div
-          className={`pointer-events-none hidden sm:block absolute bottom-2.5 left-2.5 rounded-lg border p-1.5 ${hudPillSurface}`}
-        >
-          <div className="flex items-center justify-between gap-2 px-1 pb-0.5 font-mono text-[9.5px]">
-            <span className="font-bold text-cyan-400">
-              {isVi ? 'ECG CHUYỂN ĐẠO II · ĐỒNG BỘ 3D' : 'LEAD-II ECG · 3D PHASE-LOCK'}
-            </span>
-            <span className="opacity-70">{isVi ? 'Ctrl+Lăn để Zoom' : 'Ctrl+Wheel Zoom'}</span>
-          </div>
-          <canvas
-            ref={ecgCanvasRef}
-            width={192}
-            height={46}
-            className="block rounded border border-slate-800"
-          />
-        </div>
-
-        {/* Bottom-Right Dynamic Anatomy Callout OR Post-Shock ROSC Recovery Banner */}
-        {(activeHotspotMeta || defib.roscBannerText) && (
-          <div
-            data-testid={
-              activeHotspotMeta ? 'cardiac-hotspot-callout' : 'cardiac-rosc-banner'
-            }
-            className={`absolute bottom-2.5 right-2.5 max-w-[320px] rounded-lg border p-2.5 text-xs ${
-              defib.roscBannerText && !activeHotspotMeta
-                ? 'bg-emerald-950/95 border-emerald-500 text-emerald-100'
-                : hudPillSurface
-            }`}
-          >
-            {activeHotspotMeta ? (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1 font-bold text-[11px] text-cyan-400">
-                    <CrosshairPinIcon className="w-3.5 h-3.5 shrink-0" />
-                    {activeHotspotMeta.name}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedHotspot(null)}
-                    aria-label="Close anatomy inspector"
-                    className="p-0.5 rounded hover:bg-slate-700/40 cursor-pointer"
-                  >
-                    <XIcon className="w-3 h-3" />
-                  </button>
-                </div>
-                <div className="font-mono text-[10px] opacity-80">
-                  {activeHotspotMeta.code} · {activeHotspotMeta.clinicalMetricLabel}
-                </div>
-                <div
-                  ref={hotspotLiveMetricDomRef}
-                  className="font-mono text-[10.5px] font-bold text-emerald-400"
-                >
-                  {formatHotspotLiveMetric(activeHotspotMeta.id, simState, isVi)}
-                </div>
-              </div>
-            ) : (
-              <div className="flex items-start gap-2">
-                <CheckIcon className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-mono text-[10.5px] font-bold uppercase text-emerald-300">
-                    {isVi
-                      ? 'PHỤC HỒI TUẦN HOÀN TỰ NHIÊN (ROSC · 200J)'
-                      : '200J BIPHASIC ROSC ACHIEVED'}
-                  </div>
-                  <div className="text-[11px] leading-snug mt-0.5">
-                    {defib.roscBannerText}
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Compact ACLS Rhythm, Biphasic Defibrillator & IV Pharmacology Dock (below canvas — 0 occlusion) */}
